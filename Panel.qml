@@ -1549,10 +1549,10 @@ Panel {
     readonly property var columns: map ? map.columns : []
     readonly property real gap: Style.space(2)
     readonly property real cell: columns.length > 0 ? Math.floor((width - gap * (columns.length - 1)) / columns.length * 10) / 10 : 0
-    readonly property real top: monthProbe.implicitHeight + Style.space(4)
+    readonly property real gridTop: monthProbe.implicitHeight + Style.space(4)
     property var hoveredCell: null
 
-    implicitHeight: top + cell * 7 + gap * 6 + Style.space(8) + legendRow.implicitHeight
+    implicitHeight: gridTop + cell * 7 + gap * 6 + Style.space(8) + legendRow.implicitHeight
 
     function shade(level) {
       if (level < 0) return "transparent"
@@ -1590,7 +1590,7 @@ Panel {
         required property var modelData
         required property int index
         x: index * (hm.cell + hm.gap)
-        y: hm.top
+        y: hm.gridTop
         spacing: hm.gap
 
         Repeater {
@@ -1610,7 +1610,7 @@ Panel {
 
     MouseArea {
       id: hmMouse
-      y: hm.top
+      y: hm.gridTop
       width: parent.width
       height: hm.cell * 7 + hm.gap * 6
       hoverEnabled: true
@@ -1626,7 +1626,7 @@ Panel {
     PanelToolTip {
       visible: hmMouse.containsMouse && hm.hoveredCell !== null
       x: hm.hoveredCell ? Math.max(0, Math.min(hm.width - width, hm.hoveredCell.col * (hm.cell + hm.gap) - width / 2)) : 0
-      y: hm.hoveredCell ? hm.top + hm.hoveredCell.row * (hm.cell + hm.gap) - height - Style.space(4) : 0
+      y: hm.hoveredCell ? hm.gridTop + hm.hoveredCell.row * (hm.cell + hm.gap) - height - Style.space(4) : 0
       text: hm.hoveredCell ? T.dayLabel(hm.hoveredCell.cell.day) + " · " + T.duration(hm.hoveredCell.cell.seconds) : ""
       fontFamily: root.fontFamily
     }
@@ -1634,7 +1634,7 @@ Panel {
     Row {
       id: legendRow
       anchors.right: parent.right
-      y: hm.top + hm.cell * 7 + hm.gap * 6 + Style.space(8)
+      y: hm.gridTop + hm.cell * 7 + hm.gap * 6 + Style.space(8)
       spacing: Style.space(4)
 
       Text {

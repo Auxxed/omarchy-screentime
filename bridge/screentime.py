@@ -60,6 +60,7 @@ FLUSH_EVERY = 20.0
 JUMP = 5.0
 JOURNAL_SPAN = 65 * 60
 KEEP_DAYS = 800
+RESUME_GAP = 45.0
 TITLE_SETTLE = 1.0
 FOCUS_SETTLE = 0.1
 LINE_MAX = 64 * 1024
@@ -250,6 +251,15 @@ def process_name(args, comm):
             return re.sub(r"\.(?:js|mjs|cjs|py|rb|pl)$", "", os.path.basename(rest[0])) or first
         return "python" if first.startswith("python") else first
     return first or comm
+
+
+def exe_name(args, comm):
+    """A game's name from its executable when nothing else names it:
+    C:\\Games\\Foo\\foo-game.exe reads as Foo game."""
+    first = args[0] if args and args[0] else comm
+    base = re.split(r"[\\/]", first)[-1]
+    base = re.sub(r"\.(?:exe|x86_64|x86|bin|sh|AppImage)$", "", base, flags=re.IGNORECASE)
+    return pretty_class(base)
 
 
 def webapp_host(cls):
@@ -575,6 +585,11 @@ class Resolver:
         if m:
             name = self.steam_name(m.group(1))
             return {"app": name or "Steam game", "category": "Games", "kind": "game"}
+        if cls.lower().startswith("steam_app_"):
+            # A game Steam runs through Proton without an app id (a non-Steam
+            # shortcut): named after its executable.
+            name = exe_name(self.proc.cmdline(pid), self.proc.comm(pid)) if pid > 0 else ""
+            return {"app": name or "Steam game", "category": "Games", "kind": "game"}
         host = webapp_host(cls)
         if host:
             entry = self.desktop.webapp(host)
@@ -691,6 +706,10 @@ CREATE TABLE IF NOT EXISTS usage (
   seconds INTEGER NOT NULL,
   PRIMARY KEY (day, hour, app)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 """
 
 
@@ -736,6 +755,20 @@ class Store:
                         (int(seconds), day, hour, app))
         self.db.execute("DELETE FROM usage WHERE day = ? AND hour = ? AND app = ? AND seconds <= 0",
                         (day, hour, app))
+
+    def set_state(self, key, value):
+        self.db.execute("INSERT INTO state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (key, json.dumps(value)))
+
+    def get_state(self, key):
+        row = self.db.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        if not row or len(row[0]) > 4096:
+            return None
+        try:
+            value = json.loads(row[0])
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
 
     def forget_day(self, day):
         self.db.execute("DELETE FROM usage WHERE day = ?", (day,))
@@ -843,6 +876,7 @@ class Tracker:
         self.app = None
         self.span = None
         self.journal = []
+        self.boot = ""
 
     def category(self, app=None):
         app = app or self.app
@@ -890,21 +924,25 @@ class Tracker:
         wall, mono = self.clock()
         self._write(wall, mono)
 
+    def credit(self, app, category, start, seconds):
+        """Count seconds for app from wall time start, split at the hours."""
+        at = start
+        left = int(seconds)
+        while left > 0:
+            edge = next_hour(at)
+            part = min(left, max(1, int(edge - at)))
+            day, hour = day_hour(at)
+            self.store.add(day, hour, app, category, part)
+            self.journal.append((day, hour, app, at, at + part))
+            at += part
+            left -= part
+
     def _write(self, wall, mono):
         s = self.span
         elapsed = max(0.0, mono - s["mono"]) + s["carry"]
         whole = math.floor(elapsed)
         start = s["wall"]
-        at = start
-        left = whole
-        while left > 0:
-            edge = next_hour(at)
-            part = min(left, max(1, int(edge - at)))
-            day, hour = day_hour(at)
-            self.store.add(day, hour, s["app"], s["category"], part)
-            self.journal.append((day, hour, s["app"], at, at + part))
-            at += part
-            left -= part
+        self.credit(s["app"], s["category"], start, whole)
         s["carry"] = elapsed - whole
         s["mono"] = mono
         # The wall clock moved more than the time that counted: the machine
@@ -913,6 +951,10 @@ class Tracker:
         cutoff = wall - JOURNAL_SPAN
         if self.journal and self.journal[0][4] < cutoff:
             self.journal = [j for j in self.journal if j[4] >= cutoff]
+        # Where counting stands, so a daemon killed without warning (a shell
+        # reload kills it outright) can be picked up by the next one.
+        self.store.set_state("span", {"app": s["app"], "category": s["category"], "wall": s["wall"],
+                                      "counting": True, "boot": self.boot})
 
     def close(self, wall=None, mono=None):
         if not self.span:
@@ -921,6 +963,27 @@ class Tracker:
             wall, mono = self.clock()
         self._write(wall, mono)
         self.span = None
+        self.store.set_state("span", {"counting": False, "wall": wall, "boot": self.boot})
+
+    def resume(self, boot):
+        """Count the gap a killed daemon left, if the shell was only
+        reloaded: the last daemon was counting, on this boot, moments ago,
+        and the same app still has focus."""
+        prev = self.store.get_state("span")
+        self.store.set_state("span", {"counting": False, "wall": self.clock()[0], "boot": boot})
+        if not prev or prev.get("counting") is not True or not boot or prev.get("boot") != boot:
+            return 0
+        if not self.span or prev.get("app") != self.span["app"]:
+            return 0
+        start = prev.get("wall")
+        if not isinstance(start, (int, float)) or isinstance(start, bool):
+            return 0
+        wall = self.span["wall"]
+        gap = wall - start
+        if not 0 < gap <= RESUME_GAP:
+            return 0
+        self.credit(self.span["app"], self.span["category"], start, gap)
+        return int(gap)
 
     def take_back(self, cut):
         """Un-count everything after wall time cut (idle since then)."""
@@ -1024,6 +1087,11 @@ class Daemon:
             self.last_live = key
             self.last_day = msg["day"]
             self.say(msg)
+
+    def boot_id(self):
+        data = read_small(os.path.join(self.opts["proc"], "sys", "kernel", "random", "boot_id"), 128)
+        text = data.decode("ascii", "replace").strip() if data else ""
+        return text if re.fullmatch(r"[0-9a-f-]{8,64}", text) else ""
 
     def ensure_store(self):
         if self.store.gone():
@@ -1165,7 +1233,9 @@ class Daemon:
         wall, _mono = self.tracker.clock()
         self.store.prune(day_key(wall))
         self.say({"ev": "ready", "version": VERSION})
+        self.tracker.boot = self.boot_id()
         self.focus()
+        self.tracker.resume(self.tracker.boot)
         self.live(force=True)
         stdin = sys.stdin.fileno()
         while not self.stop:

@@ -73,8 +73,10 @@ class World:
         self.apps = self.root / "apps"
         self.steam = self.root / "steam" / "steamapps"
         self.lib2 = self.root / "games2"
-        for d in (self.proc, self.dev / "pts", self.apps, self.steam, self.lib2 / "steamapps"):
+        for d in (self.proc, self.dev / "pts", self.apps, self.steam, self.lib2 / "steamapps",
+                  self.proc / "sys" / "kernel" / "random"):
             d.mkdir(parents=True)
+        (self.proc / "sys" / "kernel" / "random" / "boot_id").write_text("1b2c3d4e-0000-4000-8000-123456789abc\n")
         (self.steam / "appmanifest_1422450.acf").write_text('"AppState"\n{\n\t"appid"\t\t"1422450"\n\t"name"\t\t"Deadlock"\n}\n')
         (self.steam / "libraryfolders.vdf").write_text('"libraryfolders"\n{\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' % self.lib2)
         (self.lib2 / "steamapps" / "appmanifest_570.acf").write_text('"AppState"\n{\n\t"name"\t\t"Dota 2"\n}\n')
@@ -331,6 +333,14 @@ class Resolving(unittest.TestCase):
         self.assertEqual(self.r.resolve(win("steam_app_570", 0, address="0x2"))["app"], "Dota 2")
         self.assertEqual(self.r.resolve(win("steam_app_99", 0, address="0x3"))["app"], "Steam game")
 
+    def test_non_steam_games_take_their_executable_name(self):
+        self.w.process(450, "sp26-cod.exe", args=["S:\\Games\\Some Game\\sp26-cod.exe", "-token"],
+                       env={"SteamAppId": "default"})
+        self.assertEqual(self.r.resolve(win("steam_app_default", 450)),
+                         {"app": "Sp26 cod", "category": "Games", "kind": "game"})
+        self.assertEqual(self.r.resolve(win("steam_app_default", 0, address="0x2"))["app"], "Steam game")
+        self.assertEqual(st.exe_name(["/opt/game/Game.x86_64"], ""), "Game")
+
     def test_steam_games_by_environment(self):
         self.w.process(400, "hl2_linux", env={"HOME": "/x", "SteamAppId": "1422450", "SECRET": "no"})
         out = self.r.resolve(win("hl2_linux", 400))
@@ -557,6 +567,41 @@ class Tracking(unittest.TestCase):
         self.clock.tick(10)
         self.assertEqual(self.totals(), {"Foot": 10})
 
+    def test_a_killed_daemon_is_picked_up_after_a_reload(self):
+        self.t.boot = "boot-a"
+        self.t.set_focus(win("foot"), self.app("Foot"))
+        self.clock.tick(30)
+        self.t.flush()
+        self.clock.tick(15)  # then killed outright: these 15 s were never written
+        self.clock.tick(2)   # the shell reloads
+        self.t.span = None
+        nxt = st.Tracker(self.store, self.clock)
+        nxt.boot = "boot-a"
+        nxt.set_focus(win("foot"), self.app("Foot"))
+        self.assertEqual(nxt.resume("boot-a"), 17)
+        self.clock.tick(10)
+        nxt.flush()
+        self.assertEqual(self.totals(), {"Foot": 57})
+        # Only once.
+        self.assertEqual(st.Tracker(self.store, self.clock).resume("boot-a"), 0)
+
+    def test_no_pick_up_after_a_long_gap_another_boot_or_another_app(self):
+        for gap, boot, app, closed in ((300, "boot-a", "Foot", False), (5, "boot-b", "Foot", False),
+                                       (5, "boot-a", "Spotify", False), (5, "boot-a", "Foot", True)):
+            self.store.forget_day("2026-10-20")
+            first = st.Tracker(self.store, self.clock)
+            first.boot = "boot-a"
+            first.set_focus(win("foot"), self.app("Foot"))
+            self.clock.tick(20)
+            if closed:
+                first.close()
+            else:
+                first.flush()
+            self.clock.tick(gap)
+            nxt = st.Tracker(self.store, self.clock)
+            nxt.set_focus(win("x"), self.app(app))
+            self.assertEqual(nxt.resume(boot), 0, (gap, boot, app, closed))
+
     def test_category_overrides(self):
         self.t.overrides = {"Obsidian": "Code"}
         self.t.set_focus(win("o"), self.app("Obsidian", "Other"))
@@ -764,6 +809,23 @@ class Daemon(unittest.TestCase):
         db = sqlite3.connect(self.db)
         self.assertGreaterEqual(db.execute("SELECT SUM(seconds) FROM usage").fetchone()[0], 1)
         db.close()
+
+    def test_kill_9_loses_nothing_across_a_restart(self):
+        p = self.start()
+        self.read(p, "live")
+        time.sleep(1.5)
+        self.send(p, cmd="flush")
+        time.sleep(1.5)
+        p.kill()
+        p.wait(5)
+        q = self.start()
+        self.read(q, "live")
+        q.stdin.close()
+        self.assertEqual(q.wait(5), 0)
+        db = sqlite3.connect(self.db)
+        total = db.execute("SELECT SUM(seconds) FROM usage").fetchone()[0]
+        db.close()
+        self.assertGreaterEqual(total, 3)
 
     def test_terminal_title_change_looks_again(self):
         p = self.start()
