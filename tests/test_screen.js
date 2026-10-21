@@ -64,6 +64,7 @@ test("durations read like 4h 12m", () => {
   assert.strictEqual(T.duration(NaN), "0m")
   assert.strictEqual(T.barDuration(30), "0m")
   assert.strictEqual(T.barDuration(25 * 3600), "25h")
+  assert.strictEqual(T.duration(1419 * 3600 + 44 * 60), "1420h")
 })
 
 test("days and labels", () => {

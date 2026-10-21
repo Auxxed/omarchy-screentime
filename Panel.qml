@@ -1679,7 +1679,10 @@ Panel {
     id: rowItem
     property var entry: null
     property int navIndex: -1
-    readonly property color tone: entry ? root.catColor(entry.category) : root.dim
+    // Today's rows wear their donut colour; the week and year rows their
+    // category's, like the stacked bars.
+    readonly property color tone: !entry ? root.dim
+      : (root.view === "day" ? (navIndex < root.colors.length ? root.colors[navIndex] : root.restColor) : root.catColor(entry.category))
 
     hasCursor: root.keyboardNav && root.cursorIndex === navIndex
     foreground: root.fg

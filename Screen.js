@@ -76,6 +76,7 @@ function duration(seconds, withSeconds) {
   var m = Math.floor(s / 60)
   if (m < 60) return m + "m"
   var h = Math.floor(m / 60)
+  if (h >= 100) return Math.round(m / 60) + "h"
   return (m % 60) ? h + "h " + (m % 60) + "m" : h + "h"
 }
 
@@ -251,7 +252,7 @@ function hslToHex(h, s, l) {
 // (some themes) stays grey and steps in lightness instead.
 function palette(accentHex, n) {
   var hsl = rgbToHsl(hexToRgb(accentHex))
-  var steps = [0, 0.09, -0.09, 0.18, -0.18, 0.27, -0.27, 0.36]
+  var steps = [0, 0.13, -0.13, 0.26, -0.26, 0.39, -0.39, 0.5]
   var out = []
   for (var i = 0; i < n; i++) {
     if (hsl.s < 0.12) {
