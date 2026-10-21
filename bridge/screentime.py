@@ -982,7 +982,9 @@ class Tracker:
         gap = wall - start
         if not 0 < gap <= RESUME_GAP:
             return 0
-        self.credit(self.span["app"], self.span["category"], start, gap)
+        self.credit(self.span["app"], self.span["category"], start, int(gap))
+        # The fraction carries into the new span rather than being lost.
+        self.span["carry"] += gap - int(gap)
         return int(gap)
 
     def take_back(self, cut):

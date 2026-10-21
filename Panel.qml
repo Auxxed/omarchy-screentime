@@ -422,6 +422,12 @@ Panel {
           id: column
           width: panelFlick.width
           spacing: Style.space(14)
+          // The key catcher stands aside while a number field has focus;
+          // Esc still closes the panel.
+          Keys.onEscapePressed: function(event) {
+            root.close()
+            event.accepted = true
+          }
 
           // ---------------------------------------------------------- hero
           Item {
