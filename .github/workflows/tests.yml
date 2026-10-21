@@ -28,8 +28,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # The bridge is stdlib-only. A fake qBittorrent Web UI on 127.0.0.1
-      # stands in for the real one.
+      # The bridge is stdlib-only. Fake Hyprland sockets, a fake /proc and a
+      # temp sqlite db stand in for the real ones.
       - name: Bridge
         run: python -I tests/test_bridge.py -v
 
@@ -37,4 +37,4 @@ jobs:
         run: python -I tests/test_hardening.py -v
 
       - name: Panel logic
-        run: node tests/test_torrent.js
+        run: node tests/test_screen.js
