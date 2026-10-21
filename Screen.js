@@ -268,10 +268,16 @@ function palette(accentHex, n) {
   return out
 }
 
-// The same category always gets the same colour.
+// The same category always gets the same colour: six hues evenly round
+// the wheel from the accent, so stacked bars stay apart.
 function categoryColor(accentHex, category) {
   var i = CATEGORIES.indexOf(category)
-  return palette(accentHex, CATEGORIES.length)[i < 0 ? CATEGORIES.length - 1 : i]
+  if (i < 0) i = CATEGORIES.length - 1
+  var hsl = rgbToHsl(hexToRgb(accentHex))
+  if (hsl.s < 0.12) return palette(accentHex, CATEGORIES.length)[i]
+  var s = Math.max(0.35, Math.min(0.75, hsl.s))
+  var l = Math.max(0.45, Math.min(0.68, hsl.l))
+  return hslToHex((hsl.h + i / CATEGORIES.length) % 1, s, l)
 }
 
 // ------------------------------------------------------------------ donut

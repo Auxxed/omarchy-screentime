@@ -337,9 +337,14 @@ class Resolving(unittest.TestCase):
         self.w.process(450, "sp26-cod.exe", args=["S:\\Games\\Some Game\\sp26-cod.exe", "-token"],
                        env={"SteamAppId": "default"})
         self.assertEqual(self.r.resolve(win("steam_app_default", 450)),
-                         {"app": "Sp26 cod", "category": "Games", "kind": "game"})
+                         {"app": "Some Game", "category": "Games", "kind": "game"})
         self.assertEqual(self.r.resolve(win("steam_app_default", 0, address="0x2"))["app"], "Steam game")
         self.assertEqual(st.exe_name(["/opt/game/Game.x86_64"], ""), "Game")
+        self.assertEqual(st.exe_name(["S:\\auxxed\\Call of Duty 4\\game\\game\\sp26\\sp26-cod.exe"], ""), "Call of Duty 4")
+        self.assertEqual(st.exe_name(["C:\\Binaries\\Win64\\hl2.exe"], ""), "Hl2")
+        self.assertEqual(st.exe_name(["sp26-cod.exe"], ""), "Sp26 cod")
+        self.assertEqual(st.exe_name([], ""), "")
+        self.assertEqual(st.exe_name([os.path.expanduser("~/.local/bin/thing.x86_64")], ""), "Thing")
 
     def test_steam_games_by_environment(self):
         self.w.process(400, "hl2_linux", env={"HOME": "/x", "SteamAppId": "1422450", "SECRET": "no"})
@@ -368,6 +373,7 @@ class Resolving(unittest.TestCase):
     def test_screensaver_and_portals_do_not_count(self):
         self.assertIsNone(self.r.resolve(win("org.omarchy.screensaver")))
         self.assertIsNone(self.r.resolve(win("xdg-desktop-portal-gtk", address="0x2")))
+        self.assertIsNone(self.r.resolve(win("org.quickshell", address="0x3")))
         self.assertIsNone(self.r.resolve(None))
         self.assertIsNone(self.r.resolve(win("")))
 

@@ -1274,7 +1274,7 @@ Panel {
   component Ring: Shape {
     id: ring
     property real thickness: 8
-    property color tint: "white"
+    property color tint: root.fg
     property real startDeg: 0
     property real sweepDeg: 360
     preferredRendererType: Shape.CurveRenderer

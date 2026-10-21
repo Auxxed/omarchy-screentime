@@ -127,8 +127,16 @@ test("the palette starts at the accent and stays valid", () => {
   const grey = T.palette("#cacccc", 4)
   assert.strictEqual(new Set(grey).size, 4)
   grey.forEach(c => assert.ok(T.rgbToHsl(T.hexToRgb(c)).s < 0.12, c))
-  assert.strictEqual(T.categoryColor("#7aa2f7", "Code"), p[1])
-  assert.strictEqual(T.categoryColor("#7aa2f7", "bogus"), p[5])
+  const cats = T.CATEGORIES.map(c => T.categoryColor("#7aa2f7", c))
+  assert.strictEqual(new Set(cats).size, 6)
+  const hues = cats.map(c => T.rgbToHsl(T.hexToRgb(c)).h)
+  for (let i = 1; i < 6; i++) {
+    const gap = ((hues[i] - hues[i - 1]) + 1) % 1
+    assert.ok(Math.abs(gap - 1 / 6) < 0.02, "hue gap " + gap)
+  }
+  assert.ok(Math.abs(hues[0] - a.h) < 0.01)
+  assert.strictEqual(T.categoryColor("#7aa2f7", "bogus"), T.categoryColor("#7aa2f7", "Other"))
+  assert.strictEqual(T.categoryColor("#cacccc", "Code"), grey[1])
 })
 
 // ------------------------------------------------------------------ donut

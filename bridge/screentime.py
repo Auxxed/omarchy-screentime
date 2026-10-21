@@ -210,7 +210,7 @@ DESKTOP_CATEGORIES = (
 
 # Windows that are not time spent in an app.
 IGNORED = re.compile(r"(?:org\.omarchy\.screensaver|xdg-desktop-portal.*|hyprland-share-picker|"
-                     r"org\.omarchy\.lock.*|polkit.*|hyprpolkitagent)$", re.IGNORECASE)
+                     r"org\.omarchy\.lock.*|polkit.*|hyprpolkitagent|(?:org\.)?quickshell)$", re.IGNORECASE)
 
 STEAM_CLASS = re.compile(r"steam_app_(\d{1,10})$", re.IGNORECASE)
 ACF_NAME = re.compile(r'"name"\s+"([^"\n]{1,200})"')
@@ -253,13 +253,37 @@ def process_name(args, comm):
     return first or comm
 
 
+# The login name never becomes an app name.
+USER = os.path.basename(os.path.expanduser("~")).lower()
+
+# Folders that hold a game's executable without naming the game.
+GENERIC_DIRS = {
+    "game", "games", "bin", "bin32", "bin64", "binaries", "win64", "win32", "x64", "x86", "x86_64", "retail",
+    "data", "common", "steamapps", "drive_c", "program files", "program files (x86)", "app", "client",
+    "shipping", "release", "build", "linux", "windows", "launcher", "pfx",
+    "opt", "usr", "home", "share", "local", "mnt", "media", "run", "tmp", "srv", "users", "downloads",
+}
+
+
 def exe_name(args, comm):
-    """A game's name from its executable when nothing else names it:
-    C:\\Games\\Foo\\foo-game.exe reads as Foo game."""
+    """A game's name from its executable's path when nothing else names it:
+    the nearest folder above it that is not a generic one (Game, Binaries,
+    Win64...) and not the executable's own short name, so
+    S:\\Games\\Call of Duty 4\\game\\sp26\\sp26-cod.exe reads as Call of Duty 4.
+    Only that one folder name is kept."""
     first = args[0] if args and args[0] else comm
-    base = re.split(r"[\\/]", first)[-1]
-    base = re.sub(r"\.(?:exe|x86_64|x86|bin|sh|AppImage)$", "", base, flags=re.IGNORECASE)
-    return pretty_class(base)
+    parts = [x for x in re.split(r"[\\/]", first) if x]
+    if not parts:
+        return ""
+    stem = re.sub(r"\.(?:exe|x86_64|x86|bin|sh|AppImage)$", "", parts[-1], flags=re.IGNORECASE)
+    low = stem.lower()
+    for folder in reversed(parts[-5:-1]):
+        f = folder.lower()
+        if (f in GENERIC_DIRS or f.endswith(":") or f.startswith(".") or f == USER
+                or (len(f) <= 6 and low.startswith(f)) or f == low):
+            continue
+        return clean(folder)
+    return pretty_class(stem)
 
 
 def webapp_host(cls):
