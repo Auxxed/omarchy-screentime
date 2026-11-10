@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "auxxed.screentime",
   "name": "Screen Time",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Auxxed",
   "license": "MIT",
   "description": "Screen time per app, kept on this computer: today's total in the bar, and a panel with today against your 7-day average, a donut by app, the hours of the day, the last 7 days by category, a 52-week heatmap, each app's own week and an optional daily goal. It follows Hyprland's focus events instead of polling, stops when you are away (but not while a video or game plays), names what runs in terminals, Steam games and web apps, and never stores window titles.",

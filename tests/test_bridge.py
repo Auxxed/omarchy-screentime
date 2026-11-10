@@ -103,6 +103,14 @@ class World:
         (d / "environ").write_bytes(b"\0".join(("%s=%s" % kv).encode() for kv in (env or {}).items()) + b"\0")
         (d / "task" / str(pid) / "children").write_text(" ".join(str(c) for c in children) + (" " if children else ""))
 
+    def inhibitor(self, n, pid, what, mode="block"):
+        """A logind inhibitor as /run/systemd/inhibit holds it; the folder."""
+        d = self.root / "inhibit"
+        d.mkdir(exist_ok=True)
+        (d / str(n)).write_text("# This is private data. Do not parse.\nWHAT=%s\nMODE=%s\nUID=1000\nPID=%d\n"
+                                "WHO=Player\nWHY=\"Media playback\"\n" % (what, mode, pid))
+        return str(d)
+
     def pts(self, n, atime):
         p = self.dev / "pts" / str(n)
         p.write_text("")
@@ -214,6 +222,14 @@ class Names(unittest.TestCase):
         self.assertEqual(st.pretty_class("some_app-name"), "Some app name")
         self.assertEqual(st.pretty_class("<b>\u202e"), "B")
         self.assertEqual(st.pretty_class(""), "")
+        # A JVM app's class is its main class; the generic ends are skipped.
+        self.assertEqual(st.pretty_class("com-nuvio-app-MainKt"), "Nuvio")
+        self.assertEqual(st.pretty_class("net-runelite-client-RuneLite"), "RuneLite")
+        self.assertEqual(st.pretty_class("org.telegram.desktop"), "Telegram")
+        self.assertEqual(st.pretty_class("org.omarchy.agent"), "Agent")
+        self.assertEqual(st.pretty_class("virt-manager"), "Virt manager")
+        self.assertEqual(st.pretty_class("app-image-launcher"), "App image launcher")
+        self.assertEqual(st.legacy_class_name("com-nuvio-app-MainKt"), "Com nuvio app MainKt")
 
     def test_process_name(self):
         self.assertEqual(st.process_name(["/usr/bin/nvim", "file.txt"], "nvim"), "nvim")
@@ -369,6 +385,40 @@ class Resolving(unittest.TestCase):
         self.assertEqual(self.r.resolve(win("md.obsidian.Obsidian", address="0x3"))["app"], "Obsidian")
         self.assertEqual(self.r.resolve(win("hiddenapp", address="0x4"))["app"], "Hiddenapp")
         self.assertEqual(self.r.resolve(win("org.example.NoDesktop", address="0x5"))["app"], "NoDesktop")
+
+    def test_a_jvm_app_takes_its_desktop_name_through_its_process(self):
+        # The entry has no StartupWMClass; the process is named like it.
+        self.w.desktop("nuvio.desktop", "Nuvio", "AudioVideo;Video;Player;", "/opt/Nuvio.AppImage %U")
+        self.w.process(600, "Nuvio", args=["/tmp/.mount_Nuvio/bin/Nuvio"])
+        self.assertEqual(self.r.resolve(win("com-nuvio-app-MainKt", 600)),
+                         {"app": "Nuvio", "category": "Media", "kind": "app", "was": "Com nuvio app MainKt"})
+        # Without the process the class alone still reads well.
+        self.assertEqual(self.r.resolve(win("com-nuvio-app-MainKt", 0, address="0x2")),
+                         {"app": "Nuvio", "category": "Other", "kind": "app", "was": "Com nuvio app MainKt"})
+        # A runtime's name is nobody's desktop entry.
+        self.w.desktop("java.desktop", "Java Console", "", "java")
+        self.w.process(601, "java", args=["java", "-jar", "x.jar"])
+        self.assertEqual(self.r.resolve(win("net-runelite-client-RuneLite", 601, address="0x3"))["app"], "RuneLite")
+        # A name that did not change leaves history alone.
+        self.assertNotIn("was", self.r.resolve(win("org.example.NoDesktop", address="0x4")))
+        self.assertNotIn("was", self.r.resolve(win("spotify", address="0x5")))
+
+    def test_logind_idle_inhibitors_belong_to_the_window_that_started_them(self):
+        proc = st.Proc(str(self.w.proc), str(self.w.dev))
+        root = self.w.inhibitor(27, 701, "sleep:idle")
+        self.w.inhibitor(4, 900, "sleep", mode="delay")
+        self.w.inhibitor(5, 901, "idle", mode="delay")
+        (self.w.root / "inhibit" / "27.ref").write_text("")
+        (self.w.root / "inhibit" / "9").write_bytes(b"\xff\x00garbage")
+        self.w.process(700, "Nuvio", children=[701])
+        self.w.process(701, "systemd-inhibit", ppid=700)
+        self.w.process(900, "other")
+        self.w.process(901, "other")
+        self.assertTrue(st.holds_idle_inhibitor(proc, root, 700))
+        self.assertTrue(st.holds_idle_inhibitor(proc, root, 701))
+        self.assertFalse(st.holds_idle_inhibitor(proc, root, 900))
+        self.assertFalse(st.holds_idle_inhibitor(proc, root, 901))
+        self.assertFalse(st.holds_idle_inhibitor(proc, str(self.w.root / "nowhere"), 700))
 
     def test_screensaver_and_portals_do_not_count(self):
         self.assertIsNone(self.r.resolve(win("org.omarchy.screensaver")))
@@ -657,6 +707,47 @@ class Reports(unittest.TestCase):
         self.assertEqual(rep["app"]["days"][-1], ["2026-10-20", 2400])
         self.assertEqual(rep["app"]["hours"][9], 1800)
 
+    def test_history_under_an_old_name_reads_under_the_new_one(self):
+        s = self.store
+        s.add("2026-10-19", 20, "Com nuvio app MainKt", "Other", 3000)
+        s.add("2026-10-20", 9, "Com nuvio app MainKt", "Other", 600)
+        s.add("2026-10-20", 10, "Nuvio", "Media", 300)
+        s.add("2026-10-20", 10, "Foot", "Code", 700)
+        before = s.db.execute("SELECT * FROM usage ORDER BY day, hour, app").fetchall()
+        s.set_alias("Com nuvio app MainKt", "Nuvio")
+        s.set_alias("Nuvio", "Nuvio")
+        rep = s.report("2026-10-20", {}, "Nuvio")
+        self.assertEqual(rep["day"]["apps"], [["Nuvio", "Media", 900], ["Foot", "Code", 700]])
+        self.assertEqual(rep["week"]["apps"][0], ["Nuvio", "Media", 3900])
+        self.assertEqual(rep["year"]["apps"][0], ["Nuvio", "Media", 3900])
+        self.assertEqual(rep["app"]["week"], 3900)
+        self.assertEqual(rep["app"]["days"][-1], ["2026-10-20", 900])
+        self.assertEqual(rep["app"]["hours"][9], 600)
+        self.assertEqual(rep["app"]["natural"], "Media")
+        self.assertEqual(s.day_apps("2026-10-20"), [["Nuvio", "Media", 900], ["Foot", "Code", 700]])
+        self.assertEqual(s.report("2026-10-20", {"Nuvio": "Games"})["day"]["apps"][0], ["Nuvio", "Games", 900])
+        # A display-time mapping: not one stored row changed.
+        self.assertEqual(s.db.execute("SELECT * FROM usage ORDER BY day, hour, app").fetchall(), before)
+        # Only old rows, nothing under the new name yet.
+        s.add("2026-10-20", 11, "Old thing", "Other", 50)
+        s.set_alias("Old thing", "New Thing")
+        self.assertIn(["New Thing", "Other", 50], s.report("2026-10-20")["day"]["apps"])
+
+    def test_a_database_from_1_0_0_gains_the_alias_table(self):
+        path = os.path.join(self.tmp.name, "old.db")
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE usage (day TEXT NOT NULL, hour INTEGER NOT NULL, app TEXT NOT NULL, "
+                         "category TEXT NOT NULL, seconds INTEGER NOT NULL, PRIMARY KEY (day, hour, app)) WITHOUT ROWID;"
+                         "CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                         "INSERT INTO usage VALUES ('2026-10-20', 9, 'Com nuvio app MainKt', 'Other', 60);")
+        db.commit()
+        db.close()
+        old = st.Store(path)
+        self.assertEqual(old.report("2026-10-20")["day"]["apps"], [["Com nuvio app MainKt", "Other", 60]])
+        old.set_alias("Com nuvio app MainKt", "Nuvio")
+        self.assertEqual(old.report("2026-10-20")["day"]["apps"], [["Nuvio", "Other", 60]])
+        old.close()
+
     def test_prune_keeps_two_years(self):
         self.store.add("2020-01-01", 1, "Old", "Other", 5)
         self.store.add("2026-01-01", 1, "New", "Other", 5)
@@ -724,7 +815,7 @@ class Daemon(unittest.TestCase):
     def argv(self, *cmd):
         return [sys.executable, "-I", "-S", str(BRIDGE), *cmd, "--db", self.db, "--hypr", self.dir,
                 "--proc", str(self.world.proc), "--dev", str(self.world.dev), "--apps", str(self.world.apps),
-                "--steam", str(self.world.steam)]
+                "--steam", str(self.world.steam), "--inhibit", str(self.world.root / "inhibit")]
 
     def start(self):
         p = subprocess.Popen(self.argv("daemon"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -865,6 +956,39 @@ class Daemon(unittest.TestCase):
         self.send(p, cmd="forget", what="today")
         self.assertEqual(self.read(p, "forgot")["what"], "today")
         self.assertEqual(self.read(p, "live")["today"], 0)
+
+    def test_a_player_holding_a_logind_inhibitor_counts_while_away_under_its_new_name(self):
+        # A JVM player: its class is a main class, its history is under the
+        # old name, and it keeps the screen awake through systemd-inhibit.
+        old = st.Store(self.db)
+        old.add(st.day_key(time.time()), 0, "Com nuvio app MainKt", "Other", 120)
+        old.close()
+        self.world.desktop("nuvio.desktop", "Nuvio", "AudioVideo;Video;", "/opt/Nuvio.AppImage")
+        self.world.process(700, "Nuvio", children=[701])
+        self.world.process(701, "systemd-inhibit", ppid=700)
+        self.world.inhibitor(27, 701, "sleep:idle")
+        self.hypr.active = client("com-nuvio-app-MainKt", 700, address="0x55aa07")
+        p = self.start()
+        live = self.read(p, "live")
+        self.assertEqual((live["app"], live["category"]), ("Nuvio", "Media"))
+        self.assertGreaterEqual(live["today"], 120)
+        self.assertEqual(live["top"][0][0], "Nuvio")
+        self.send(p, cmd="idle", idle=True, since=time.time() - 300)
+        self.send(p, cmd="pause", paused=True)
+        self.assertEqual(self.read(p, "live")["reason"], "paused")
+        self.send(p, cmd="pause", paused=False)
+        live = self.read(p, "live")
+        self.assertEqual((live["reason"], live["counting"], live["keepAwake"]), ("", True, True))
+        # The film ends: the inhibitor goes, and the next look stops counting.
+        os.unlink(self.world.root / "inhibit" / "27")
+        self.send(p, cmd="idle", idle=True, since=time.time() - 300)
+        self.assertEqual(self.read(p, "live")["reason"], "idle")
+        p.stdin.close()
+        self.assertEqual(p.wait(5), 0)
+        db = sqlite3.connect(self.db)
+        self.assertEqual(db.execute("SELECT name FROM alias WHERE old = 'Com nuvio app MainKt'").fetchone(), ("Nuvio",))
+        self.assertEqual(db.execute("SELECT seconds FROM usage WHERE app = 'Com nuvio app MainKt'").fetchone(), (120,))
+        db.close()
 
     def test_screensaver_focus_stops_counting(self):
         p = self.start()

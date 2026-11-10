@@ -71,6 +71,7 @@ NAME_MAX = 40
 APPS_MAX = 60
 DESKTOP_MAX = 4000
 RESCAN_EVERY = 30.0
+IDLE_LOOK_EVERY = 60.0
 
 CATEGORIES = ("Games", "Code", "Web", "Chat", "Media", "Other")
 CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>&]")
@@ -217,14 +218,46 @@ ACF_NAME = re.compile(r'"name"\s+"([^"\n]{1,200})"')
 LIBRARY_PATH = re.compile(r'"path"\s+"([^"\n]{1,512})"')
 
 
-def pretty_class(cls):
-    """A readable name from a bare window class: io.github.lgse.Strata reads
-    as Strata, org.gnome.Nautilus as Nautilus, yad as Yad."""
+# How an application id starts, the parts of one that do not name the app,
+# and the processes that run somebody else's program.
+ID_PREFIXES = ("org", "com", "io", "net", "dev", "app", "de", "fr", "info", "me", "page")
+JVM_PREFIXES = ("org", "com", "io", "net", "dev")
+GENERIC_PARTS = {"main", "app", "application", "launcher", "client", "desktop", "gui", "ui", "linux"}
+RUNTIMES = {"java", "python", "python3", "node", "electron", "bwrap", "flatpak", "wine", "wine64", "wineserver",
+            "wine-preloader", "wine64-preloader", "sh", "bash", "gjs", "perl", "ruby", "mono", "dotnet", "apprun"}
+
+
+def legacy_class_name(cls):
+    """What 1.0.0 called a window no desktop entry names. Kept only to find
+    the history rows that belong under the name such a window has now."""
     name = clean(cls, 80)
     if "." in name:
         parts = [p for p in name.split(".") if p]
-        if len(parts) >= 2 and parts[0].lower() in ("org", "com", "io", "net", "dev", "app", "de", "fr", "info", "me", "page"):
+        if len(parts) >= 2 and parts[0].lower() in ID_PREFIXES:
             name = parts[-1]
+    name = name.replace("_", " ").replace("-", " ").strip()
+    if not name:
+        return ""
+    return clean(name[0].upper() + name[1:])
+
+
+def pretty_class(cls):
+    """A readable name from a bare window class: io.github.lgse.Strata reads
+    as Strata, org.telegram.desktop as Telegram, yad as Yad, and a JVM app's
+    main class (com-nuvio-app-MainKt) as Nuvio."""
+    name = clean(cls, 80)
+    parts = [p for p in name.split(".") if p]
+    hyphens = [p for p in name.split("-") if p]
+    if "." not in name and len(hyphens) >= 3 and hyphens[0].lower() in JVM_PREFIXES:
+        parts = hyphens
+    if len(parts) >= 2 and parts[0].lower() in ID_PREFIXES:
+        name = parts[-1]
+        for part in reversed(parts[1:]):
+            # MainKt is what Kotlin calls the class around a file's main().
+            stem = part[:-2] if part.endswith("Kt") and len(part) > 2 else part
+            if stem.lower() not in GENERIC_PARTS:
+                name = stem
+                break
     name = name.replace("_", " ").replace("-", " ").strip()
     if not name:
         return ""
@@ -639,14 +672,60 @@ class Resolver:
             if appid.isdigit() and appid != "0":
                 name = self.steam_name(appid) if len(appid) <= 10 else ""
                 return {"app": name or pretty_class(cls) or "Steam game", "category": "Games", "kind": "game"}
+        named_by_class = entry is not None
+        if not entry and comm and comm.lower() not in RUNTIMES:
+            # No desktop entry claims this class (a JVM app's is its main
+            # class), but the process may be named like one: Nuvio, nuvio.desktop.
+            entry = self.desktop.lookup(comm)
         if entry:
             name = entry["name"]
-            cat = LABELS.get(name) or desktop_category(entry["categories"]) or "Other"
-            return {"app": name, "category": cat, "kind": "app"}
-        name = pretty_class(cls)
-        if not name:
-            return None
-        return {"app": name, "category": LABELS.get(name, "Other"), "kind": "app"}
+            out = {"app": name, "category": LABELS.get(name) or desktop_category(entry["categories"]) or "Other",
+                   "kind": "app"}
+        else:
+            name = pretty_class(cls)
+            if not name:
+                return None
+            out = {"app": name, "category": LABELS.get(name, "Other"), "kind": "app"}
+        was = "" if named_by_class else legacy_class_name(cls)
+        if was and was != out["app"]:
+            # History counted under the old name reads under this one.
+            out["was"] = was
+        return out
+
+
+def holds_idle_inhibitor(proc, root, pid):
+    """Whether pid, or a process below it, holds a logind idle inhibitor.
+    A player with no Wayland inhibitor of its own keeps the screen awake
+    this way (systemd-inhibit --what=idle), and Hyprland never hears of it."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return False
+    for name in names[:256]:
+        if not name.isdigit():
+            continue
+        data = read_small(os.path.join(root, name), 4096)
+        if not data:
+            continue
+        fields = {}
+        for line in data.decode("utf-8", "replace").splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                fields[key] = value.strip().strip('"')
+        if fields.get("MODE") != "block" or "idle" not in fields.get("WHAT", "").split(":"):
+            continue
+        holder = fields.get("PID", "")
+        at = int(holder) if holder.isdigit() and len(holder) <= 8 else 0
+        for _ in range(8):
+            if at <= 1:
+                break
+            if at == pid:
+                return True
+            st = proc.stat(at)
+            if not st:
+                break
+            at = st[1]
+    return False
 
 
 # ---------------------------------------------------------------- hyprland
@@ -734,6 +813,10 @@ CREATE TABLE IF NOT EXISTS state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alias (
+  old TEXT PRIMARY KEY,
+  name TEXT NOT NULL
+) WITHOUT ROWID;
 """
 
 
@@ -794,6 +877,31 @@ class Store:
             return None
         return value if isinstance(value, dict) else None
 
+    def set_alias(self, old, name):
+        """Rows counted under old belong to name from now on. The rows stay
+        as they were written; reports read them under the new name."""
+        if not old or not name or old == name:
+            return
+        self.db.execute("DELETE FROM alias WHERE old = ?", (name,))
+        self.db.execute("INSERT INTO alias(old, name) VALUES (?, ?) "
+                        "ON CONFLICT(old) DO UPDATE SET name = excluded.name", (old, name))
+
+    def aliases(self):
+        return dict(self.db.execute("SELECT old, name FROM alias LIMIT 2000").fetchall())
+
+    def merged(self, rows, names=None):
+        """(app, category, seconds) rows with old names folded into the
+        names they have now, the most time first."""
+        names = self.aliases() if names is None else names
+        out = {}
+        for app, category, seconds in rows:
+            now = names.get(app, app)
+            entry = out.setdefault(now, [now, category, 0])
+            if app == now:
+                entry[1] = category
+            entry[2] += int(seconds)
+        return sorted(out.values(), key=lambda e: (-e[2], e[0]))
+
     def forget_day(self, day):
         self.db.execute("DELETE FROM usage WHERE day = ?", (day,))
 
@@ -801,11 +909,12 @@ class Store:
         self.db.execute("DELETE FROM usage WHERE day < ?", (shift_day(today, -keep),))
 
     def day_apps(self, day):
-        return self.db.execute("SELECT app, category, SUM(seconds) FROM usage WHERE day = ? "
-                               "GROUP BY app ORDER BY 3 DESC, app", (day,)).fetchall()
+        return self.merged(self.db.execute("SELECT app, category, SUM(seconds) FROM usage WHERE day = ? "
+                                           "GROUP BY app", (day,)).fetchall())
 
     def report(self, today, overrides=None, app=None):
         overrides = overrides or {}
+        names = self.aliases()
 
         def cat(name, stored):
             return overrides.get(name) if overrides.get(name) in CATEGORIES else stored
@@ -813,17 +922,20 @@ class Store:
         def apps_between(first, last, limit):
             rows = self.db.execute(
                 "SELECT app, category, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? "
-                "GROUP BY app ORDER BY 3 DESC, app LIMIT ?", (first, last, limit)).fetchall()
-            return [[a, cat(a, c), int(s)] for a, c, s in rows]
+                "GROUP BY app", (first, last)).fetchall()
+            return [[a, cat(a, c), s] for a, c, s in self.merged(rows, names)[:limit]]
 
         out = {"today": today}
         rows = self.db.execute("SELECT hour, app, category, seconds FROM usage WHERE day = ?", (today,)).fetchall()
         hours = [0] * 24
         apps = {}
-        for hour, name, stored, secs in rows:
+        for hour, raw, stored, secs in rows:
             if 0 <= hour < 24:
                 hours[hour] += secs
+            name = names.get(raw, raw)
             entry = apps.setdefault(name, [name, cat(name, stored), 0])
+            if raw == name:
+                entry[1] = cat(name, stored)
             entry[2] += secs
         day_list = sorted(apps.values(), key=lambda e: (-e[2], e[0]))[:APPS_MAX]
         out["day"] = {"total": sum(hours), "hours": hours, "apps": day_list}
@@ -835,7 +947,7 @@ class Store:
                 "SELECT day, app, category, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? GROUP BY day, app",
                 (week_first, today)):
             if d in per:
-                c = cat(name, stored)
+                c = cat(names.get(name, name), stored)
                 per[d]["total"] += secs
                 per[d]["categories"][c] = per[d]["categories"].get(c, 0) + secs
         out["week"] = {"days": [per[d] for d in days], "apps": apps_between(week_first, today, APPS_MAX)}
@@ -855,13 +967,17 @@ class Store:
         out["firstDay"] = first or ""
 
         if app:
-            rows = self.db.execute("SELECT day, category, SUM(seconds) FROM usage WHERE app = ? AND day >= ? "
-                                   "AND day <= ? GROUP BY day ORDER BY day", (app, shift_day(today, -29), today)).fetchall()
+            # The app's rows, and the ones written under a name it had before.
+            rows = self.db.execute("SELECT day, category, SUM(seconds) FROM usage WHERE (app = ? OR app IN "
+                                   "(SELECT old FROM alias WHERE name = ?)) AND day >= ? AND day <= ? "
+                                   "GROUP BY day ORDER BY day", (app, app, shift_day(today, -29), today)).fetchall()
             by_day = {d: s for d, _c, s in rows}
-            stored = rows[-1][1] if rows else "Other"
+            own = self.db.execute("SELECT category FROM usage WHERE app = ? ORDER BY day DESC, hour DESC LIMIT 1",
+                                  (app,)).fetchone()
+            stored = own[0] if own else (rows[-1][1] if rows else "Other")
             hours_today = [0] * 24
-            for hour, secs in self.db.execute("SELECT hour, seconds FROM usage WHERE day = ? AND app = ?",
-                                              (today, app)):
+            for hour, secs in self.db.execute("SELECT hour, seconds FROM usage WHERE day = ? AND (app = ? OR app IN "
+                                              "(SELECT old FROM alias WHERE name = ?))", (today, app, app)):
                 if 0 <= hour < 24:
                     hours_today[hour] += secs
             out["app"] = {
@@ -1101,6 +1217,8 @@ class Daemon:
         self.last_live = None
         self.last_day = None
         self.stop = False
+        self.aliased = {}
+        self.next_idle_look = None
 
     def say(self, obj):
         emit(obj, self.out)
@@ -1127,11 +1245,17 @@ class Daemon:
             self.store.close()
             self.store = Store(self.opts["db"])
             self.tracker.store = self.store
+            self.aliased = {}
             self.tracker.sync()
 
     def focus(self, fresh=False):
         win = self.hypr.active()
         app = self.resolver.resolve(win, fresh=fresh) if win else None
+        if app and app.get("was") and self.aliased.get(app["was"]) != app["app"]:
+            self.store.set_alias(app["was"], app["app"])
+            self.aliased[app["was"]] = app["app"]
+        if app and win["pid"] > 0 and not win["inhibit"]:
+            win["inhibit"] = holds_idle_inhibitor(self.resolver.proc, self.opts["inhibit"], win["pid"])
         self.tracker.set_focus(win, app)
 
     def command(self, msg):
@@ -1278,6 +1402,15 @@ class Daemon:
                 waits.append(max(0.0, self.title_due - now))
             if self.focus_due is not None:
                 waits.append(max(0.0, self.focus_due - now))
+            t = self.tracker
+            if t.idle and t.app and not t.span and not t.paused and not t.locked:
+                # Away with an app in focus: once a minute, see whether it
+                # has started keeping the screen awake (the next episode).
+                if self.next_idle_look is None:
+                    self.next_idle_look = now + IDLE_LOOK_EVERY
+                waits.append(max(0.0, self.next_idle_look - now))
+            else:
+                self.next_idle_look = None
             try:
                 ready, _w, _x = select.select([self.events, stdin], [], [], min(waits))
             except InterruptedError:
@@ -1296,10 +1429,17 @@ class Daemon:
                 self.title_due = None
                 self.focus(fresh=True)
                 self.live()
+            if self.next_idle_look is not None and now >= self.next_idle_look:
+                self.next_idle_look = None
+                self.focus()
+                self.live()
             if self.next_flush is not None and now >= self.next_flush:
                 self.next_flush = now + FLUSH_EVERY
                 if (self.tracker.app or {}).get("kind") == "terminal":
                     self.focus(fresh=True)
+                elif self.tracker.idle:
+                    # Counting while away: is what keeps it awake still there?
+                    self.focus()
                 self.live(force=True)
             elif day_key(time.time()) != self.last_day:
                 self.live(force=True)
@@ -1323,6 +1463,7 @@ def options(argv):
         "hypr": hypr_dir(),
         "proc": "/proc",
         "dev": "/dev",
+        "inhibit": "/run/systemd/inhibit",
         "apps": [os.path.join(data_home, "applications"),
                  os.path.join(data_home, "flatpak", "exports", "share", "applications"),
                  "/var/lib/flatpak/exports/share/applications",
@@ -1336,7 +1477,7 @@ def options(argv):
     args = list(argv)
     while args:
         a = args.pop(0)
-        if a in ("--db", "--hypr", "--proc", "--dev", "--app") and args:
+        if a in ("--db", "--hypr", "--proc", "--dev", "--app", "--inhibit") and args:
             opts[a[2:]] = args.pop(0)
         elif a in ("--apps", "--steam") and args:
             opts[a[2:]] = [p for p in args.pop(0).split(":") if p]
