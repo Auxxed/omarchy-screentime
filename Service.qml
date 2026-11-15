@@ -257,10 +257,12 @@ Item {
     stdout: SplitParser {
       splitMarker: ""
       onRead: function(chunk) {
-        if (root.lockBuf.length + chunk.length <= 64) root.lockBuf += chunk
+        // A plugin reload can deliver output after the service is torn down.
+        if (root && root.lockBuf.length + chunk.length <= 64) root.lockBuf += chunk
       }
     }
     onExited: function(exitCode) {
+      if (!root) return
       root.setLocked(root.lockBuf.replace(/\s+/g, "") === "true")
       root.lockBuf = ""
     }
