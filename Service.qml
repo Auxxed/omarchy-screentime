@@ -116,9 +116,10 @@ Item {
     stdinEnabled: true
     command: ["/usr/bin/python3", "-I", "-S", root.bridgePath, "daemon"]
     stdout: SplitParser {
-      onRead: function(line) { root.onLine(line) }
+      onRead: function(line) { if (root) root.onLine(line) }
     }
     onExited: function(exitCode) {
+      if (!root) return
       root.ready = false
       if (root.stopping) return
       var ran = Date.now() - root.startedAt
@@ -134,14 +135,16 @@ Item {
 
   Timer {
     id: restartTimer
-    onTriggered: root.start()
+    onTriggered: if (root) root.start()
   }
 
   // A healthy minute resets the backoff and the failure streak.
   Timer {
+    id: healthyTimer
     interval: 60000
     running: daemon.running && root.failures > 0
     onTriggered: {
+      if (!root) return
       root.failures = 0
       root.restartDelay = 0
     }
@@ -151,16 +154,23 @@ Item {
   // counts a second. With no bar widget to hand them over, start anyway.
   onSettingsReadyChanged: if (settingsReady) start()
   Timer {
+    id: startTimer
     interval: 5000
     running: !root.settingsReady
-    onTriggered: root.start()
+    onTriggered: if (root) root.start()
   }
 
   Component.onDestruction: {
     stopping = true
+    restartTimer.stop()
+    healthyTimer.stop()
+    startTimer.stop()
+    lockPollTimer.stop()
+    lockWatchdog.stop()
     // SIGTERM: the daemon writes what is pending and exits. A reload loses
     // nothing it has already counted.
     if (daemon.running) daemon.signal(15)
+    if (lockProc.running) lockProc.signal(15)
   }
 
   // --------------------------------------------------------------- reports
@@ -216,7 +226,7 @@ Item {
     // A video or game that inhibits idle keeps counting.
     respectInhibitors: true
     timeout: Math.max(1, root.idleMinutes) * 60
-    onIsIdleChanged: root.idleChanged()
+    onIsIdleChanged: if (root) root.idleChanged()
   }
 
   function idleChanged() {
@@ -270,17 +280,19 @@ Item {
 
   // Only while locked: is it still?
   Timer {
+    id: lockPollTimer
     interval: 5000
     repeat: true
     running: root.locked
-    onTriggered: root.checkLock()
+    onTriggered: if (root) root.checkLock()
   }
 
   // A hung omarchy-shell never blocks the next look.
   Timer {
+    id: lockWatchdog
     interval: 4000
     running: lockProc.running
-    onTriggered: lockProc.signal(15)
+    onTriggered: if (lockProc && lockProc.running) lockProc.signal(15)
   }
 
   // ----------------------------------------------------------------- media

@@ -828,7 +828,7 @@ class Store:
         directory = os.path.dirname(path)
         if directory:
             os.makedirs(directory, mode=0o700, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         os.close(fd)
         self.db = sqlite3.connect(path, timeout=5, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -1189,7 +1189,7 @@ class Tracker:
 # ------------------------------------------------------------------ daemon
 
 def lock_dir(path):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     for _ in range(20):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1446,6 +1446,12 @@ class Daemon:
         return 0
 
     def shutdown(self):
+        if self.events is not None:
+            try:
+                self.events.close()
+            except OSError:
+                pass
+            self.events = None
         try:
             self.tracker.close()
         except sqlite3.Error:
@@ -1532,18 +1538,23 @@ def main(argv):
     daemon = Daemon(opts)
 
     def stop(_signum, _frame):
-        daemon.shutdown()
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
     signal.signal(signal.SIGINT, stop)
+    code = 0
     try:
         code = daemon.run()
     except sqlite3.Error as exc:
         emit({"ev": "error", "message": "Database error: %s" % clean(str(exc), 200)})
         code = 1
-    daemon.shutdown()
+    finally:
+        daemon.shutdown()
+        try:
+            os.close(lock)
+        except OSError:
+            pass
     return code
 
 

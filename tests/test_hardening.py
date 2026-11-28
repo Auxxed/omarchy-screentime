@@ -10,7 +10,10 @@ a data folder outside the plugin, a fixed IPC surface, a valid manifest.
 import json
 import pathlib
 import re
+import sys
 import unittest
+
+sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKIP = {".git", "__pycache__", "node_modules"}
@@ -182,6 +185,20 @@ class Hardening(unittest.TestCase):
                 self.assertRegex(panel, r'setting\("%s", %s\)' % (key, "true" if value else "false"), key)
             elif isinstance(value, (int, str)):
                 self.assertRegex(panel, r'setting\("%s", %s\)' % (key, json.dumps(value)), key)
+
+    def test_no_bare_color_or_duration_literals(self):
+        bare_color = []
+        bare_duration = []
+        for path in sources(".qml"):
+            text = path.read_text()
+            for n, line in enumerate(text.splitlines(), 1):
+                code = line.split("//", 1)[0]
+                if re.search(r"(?<![\w.])Color\.[a-z]", code):
+                    bare_color.append(f"{path.relative_to(ROOT)}:{n}")
+                if re.search(r"\bduration\s*:\s*\d+\b", code):
+                    bare_duration.append(f"{path.relative_to(ROOT)}:{n}")
+        self.assertEqual(bare_color, [], "qualify Color.* with Commons.Color.* for Qt 6.12")
+        self.assertEqual(bare_duration, [], "wrap animation durations in Style.duration(...)")
 
 
 if __name__ == "__main__":

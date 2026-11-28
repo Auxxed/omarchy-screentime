@@ -4,6 +4,7 @@ import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Screen.js" as T
 
@@ -28,13 +29,13 @@ Panel {
     if (service && !service.owner) service.owner = root
   }
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(fg, 1.45)
   readonly property color faint: Qt.darker(fg, 2.2)
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color track: Qt.rgba(fg.r, fg.g, fg.b, 0.08)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
-  readonly property string accentHex: String(Color.accent)
+  readonly property string accentHex: String(Commons.Color.accent)
   readonly property var colors: T.palette(accentHex, T.DONUT_SLICES)
   readonly property color restColor: Qt.rgba(fg.r, fg.g, fg.b, 0.22)
 
@@ -99,7 +100,7 @@ Panel {
   readonly property string detail: service ? String(service.detailApp || "") : ""
 
   readonly property var look: T.barState(live, paused, showTotal, goalMinutes, ready)
-  readonly property string barText: look.glyph + (look.text !== "" ? " " + look.text : "")
+  readonly property string barText: look.glyph + (look.text !== "" && !(bar && bar.vertical) ? " " + look.text : "")
   readonly property string tooltip: T.tooltip(live, paused, goalMinutes, ready, ready ? "" : error)
 
   // Today's total: the live one is the freshest.
@@ -185,7 +186,7 @@ Panel {
   Timer {
     id: confirmTimer
     interval: 4000
-    onTriggered: root.confirmForget = false
+    onTriggered: if (root) root.confirmForget = false
   }
 
   property string toast: ""
@@ -197,7 +198,7 @@ Panel {
   Timer {
     id: toastTimer
     interval: 3000
-    onTriggered: root.toast = ""
+    onTriggered: if (root) root.toast = ""
   }
 
   // --------------------------------------------------------------- keyboard
@@ -216,7 +217,7 @@ Panel {
   function scrollIntoView(item) {
     if (!panelFlick || !item) return
     Qt.callLater(function() {
-      if (!item || !panelFlick) return
+      if (!root || !item || !panelFlick) return
       var margin = Style.space(8)
       var top = item.mapToItem(panelFlick.contentItem, 0, 0).y
       var bottom = top + item.height
@@ -280,21 +281,31 @@ Panel {
       cursorIndex = -1
       confirmForget = false
       if (panelFlick) panelFlick.contentY = 0
-      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+      Qt.callLater(function() { if (root && root.opened && keyCatcher) keyCatcher.forceActiveFocus() })
     }
   }
   Component.onCompleted: {
     claim()
     pushSettings()
   }
-  Component.onDestruction: if (service && service.owner === root) service.owner = null
+  Component.onDestruction: {
+    confirmTimer.stop()
+    toastTimer.stop()
+    if (service) {
+      if (opened) {
+        service.watching = false
+        service.detailApp = ""
+      }
+      if (service.owner === root) service.owner = null
+    }
+  }
 
   Connections {
     target: root.service
     ignoreUnknownSignals: true
     // Deferred so a leader leaving during shell teardown never builds a new
     // IpcHandler mid-destruction.
-    function onOwnerChanged() { Qt.callLater(root.claim) }
+    function onOwnerChanged() { Qt.callLater(function() { if (root) root.claim() }) }
     function onForgot(what) {
       if (root.opened) root.say(what === "hour" ? "The last hour is forgotten" : "Today is forgotten")
     }
@@ -362,7 +373,7 @@ Panel {
     tooltipText: root.tooltip
     useActiveColor: true
     // Past the goal is not trouble: the accent says it.
-    activeColor: Color.accent
+    activeColor: Commons.Color.accent
     active: root.look.alert
     dimmed: root.look.dimmed
     onPressed: function(b) {
@@ -440,18 +451,18 @@ Panel {
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               text: root.paused ? T.GLYPH.paused : T.GLYPH.donut
-              color: root.live.counting && !root.paused ? Color.accent : root.fg
+              color: root.live.counting && !root.paused ? Commons.Color.accent : root.fg
               opacity: root.paused || !root.ready ? 0.45 : 1
               font.family: root.fontFamily
               font.pixelSize: Style.font.display + Style.space(4)
-              Behavior on color { ColorAnimation { duration: 180 } }
+              Behavior on color { ColorAnimation { duration: Style.duration(180) } }
             }
 
             ToggleSwitch {
               id: trackSwitch
               checked: !root.paused
               foreground: root.fg
-              accent: Color.accent
+              accent: Commons.Color.accent
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               onToggled: root.setPaused(!root.paused)
@@ -493,7 +504,7 @@ Panel {
                   radius: Style.cornerRadius
                   color: "transparent"
                   border.width: 1
-                  border.color: root.live.counting && !root.paused ? Color.accent : root.faint
+                  border.color: root.live.counting && !root.paused ? Commons.Color.accent : root.faint
                   anchors.verticalCenter: parent.verticalCenter
 
                   Text {
@@ -501,7 +512,7 @@ Panel {
                     textFormat: Text.PlainText
                     anchors.centerIn: parent
                     text: T.pillText(root.live, root.paused)
-                    color: root.live.counting && !root.paused ? Color.accent : root.dim
+                    color: root.live.counting && !root.paused ? Commons.Color.accent : root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                   }
@@ -562,7 +573,7 @@ Panel {
                   textFormat: Text.PlainText
                   visible: root.cmp.trend !== 0
                   text: root.cmp.trend > 0 ? T.GLYPH.up : T.GLYPH.down
-                  color: Color.accent
+                  color: Commons.Color.accent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
                   anchors.verticalCenter: parent.verticalCenter
@@ -601,7 +612,7 @@ Panel {
               Ring {
                 anchors.fill: parent
                 thickness: Style.space(6)
-                tint: root.goal.over ? root.urgent : Color.accent
+                tint: root.goal.over ? root.urgent : Commons.Color.accent
                 startDeg: 0
                 sweepDeg: Math.max(0.5, root.goal.fraction * 360)
               }
@@ -808,7 +819,7 @@ Panel {
               HourStrip {
                 width: parent.width
                 hours: root.r.day.hours
-                tint: Color.accent
+                tint: Commons.Color.accent
                 nowHour: root.nowHour
               }
 
@@ -1183,7 +1194,7 @@ Panel {
                 to: 1440
                 stepSize: 15
                 foreground: root.fg
-                accent: Color.accent
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onModified: function(value) { root.persist({ goalMinutes: T.clampInt(value, 0, 1440, 0) }) }
               }
@@ -1204,7 +1215,7 @@ Panel {
                 to: 240
                 stepSize: 5
                 foreground: root.fg
-                accent: Color.accent
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onModified: function(value) { root.persist({ breakMinutes: T.clampInt(value, 0, 240, 0) }) }
               }
@@ -1217,7 +1228,7 @@ Panel {
                 from: 1
                 to: 30
                 foreground: root.fg
-                accent: Color.accent
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onModified: function(value) { root.persist({ idleMinutes: T.clampInt(value, 1, 30, 5) }) }
               }
@@ -1347,7 +1358,7 @@ Panel {
   component OptionToggle: Toggle {
     width: parent ? parent.width : implicitWidth
     foreground: root.fg
-    accent: Color.accent
+    accent: Commons.Color.accent
     fontFamily: root.fontFamily
     titleSize: Style.font.body
   }
@@ -1356,7 +1367,7 @@ Panel {
   component HourStrip: Item {
     id: strip
     property var hours: []
-    property color tint: Color.accent
+    property color tint: Commons.Color.accent
     property int nowHour: -1
     readonly property var bars: T.hourBars(hours, nowHour)
     readonly property real gap: Style.space(2)
@@ -1390,7 +1401,7 @@ Panel {
           radius: Math.min(2, width / 2)
           color: strip.tint
           opacity: strip.hovered === parent.index ? 1 : 0.85
-          Behavior on height { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+          Behavior on height { NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic } }
         }
       }
     }
@@ -1450,7 +1461,7 @@ Panel {
     id: chart
     property var bars: []
     property bool stacked: true
-    property color tint: Color.accent
+    property color tint: Commons.Color.accent
     readonly property real chartHeight: Style.space(96)
     readonly property real gap: Style.space(8)
     readonly property real colWidth: bars.length > 0 ? (width - gap * (bars.length - 1)) / bars.length : 0
@@ -1563,7 +1574,7 @@ Panel {
     function shade(level) {
       if (level < 0) return "transparent"
       if (level === 0) return root.track
-      return Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, [0, 0.3, 0.5, 0.75, 1][level])
+      return Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, [0, 0.3, 0.5, 0.75, 1][level])
     }
 
     Text {
@@ -1770,7 +1781,7 @@ Panel {
           height: parent.height
           radius: parent.radius
           color: rowItem.tone
-          Behavior on width { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+          Behavior on width { NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic } }
         }
       }
     }
