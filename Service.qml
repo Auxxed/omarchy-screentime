@@ -142,7 +142,7 @@ Item {
   Timer {
     id: healthyTimer
     interval: 60000
-    running: daemon.running && root.failures > 0
+    running: root ? (daemon.running && root.failures > 0) : false
     onTriggered: {
       if (!root) return
       root.failures = 0
@@ -156,7 +156,7 @@ Item {
   Timer {
     id: startTimer
     interval: 5000
-    running: !root.settingsReady
+    running: root ? !root.settingsReady : false
     onTriggered: if (root) root.start()
   }
 
@@ -225,7 +225,7 @@ Item {
     enabled: true
     // A video or game that inhibits idle keeps counting.
     respectInhibitors: true
-    timeout: Math.max(1, root.idleMinutes) * 60
+    timeout: root ? Math.max(1, root.idleMinutes) * 60 : 300
     onIsIdleChanged: if (root) root.idleChanged()
   }
 
@@ -283,7 +283,7 @@ Item {
     id: lockPollTimer
     interval: 5000
     repeat: true
-    running: root.locked
+    running: root ? root.locked : false
     onTriggered: if (root) root.checkLock()
   }
 
