@@ -39,6 +39,7 @@ and what it says (one JSON object per line): {"ev": "ready"}, {"ev": "live",
 {"ev": "forgot", ...} and {"ev": "error", "message": ...}.
 """
 
+import datetime
 import fcntl
 import json
 import math
@@ -111,11 +112,8 @@ def day_key(wall):
 
 
 def shift_day(day, delta):
-    """day plus delta calendar days, through local noon so DST never skips."""
-    y, m, d = (int(x) for x in day.split("-"))
-    noon = time.mktime((y, m, d, 12, 0, 0, 0, 0, -1))
-    t = time.localtime(noon + delta * 86400)
-    return "%04d-%02d-%02d" % (t.tm_year, t.tm_mon, t.tm_mday)
+    """day plus delta calendar days via exact Gregorian date arithmetic."""
+    return (datetime.date.fromisoformat(day) + datetime.timedelta(days=delta)).isoformat()
 
 
 # ------------------------------------------------------------------ names
@@ -878,11 +876,13 @@ class Store:
         return value if isinstance(value, dict) else None
 
     def set_alias(self, old, name):
-        """Rows counted under old belong to name from now on. The rows stay
-        as they were written; reports read them under the new name."""
+        """Rows counted under old belong to name from now on. Flattens
+        transitive chains (a -> old -> name becomes a -> name) and forbids cycles."""
         if not old or not name or old == name:
             return
         self.db.execute("DELETE FROM alias WHERE old = ?", (name,))
+        self.db.execute("UPDATE alias SET name = ? WHERE name = ?", (name, old))
+        self.db.execute("DELETE FROM alias WHERE old = name")
         self.db.execute("INSERT INTO alias(old, name) VALUES (?, ?) "
                         "ON CONFLICT(old) DO UPDATE SET name = excluded.name", (old, name))
 
@@ -917,13 +917,8 @@ class Store:
         names = self.aliases()
 
         def cat(name, stored):
-            return overrides.get(name) if overrides.get(name) in CATEGORIES else stored
-
-        def apps_between(first, last, limit):
-            rows = self.db.execute(
-                "SELECT app, category, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? "
-                "GROUP BY app", (first, last)).fetchall()
-            return [[a, cat(a, c), s] for a, c, s in self.merged(rows, names)[:limit]]
+            over = overrides.get(name)
+            return over if over in CATEGORIES else stored
 
         out = {"today": today}
         rows = self.db.execute("SELECT hour, app, category, seconds FROM usage WHERE day = ?", (today,)).fetchall()
@@ -941,33 +936,45 @@ class Store:
         out["day"] = {"total": sum(hours), "hours": hours, "apps": day_list}
 
         week_first = shift_day(today, -6)
+        avg_first = shift_day(today, -7)
         days = [shift_day(today, -i) for i in range(6, -1, -1)]
         per = {d: {"day": d, "total": 0, "categories": {}} for d in days}
-        for d, name, stored, secs in self.db.execute(
-                "SELECT day, app, category, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? GROUP BY day, app",
-                (week_first, today)):
+        week_rows = self.db.execute(
+            "SELECT day, app, category, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? GROUP BY day, app",
+            (week_first, today)).fetchall()
+        # Resolve canonical category per app across the week so aliased rows match week.apps
+        week_apps = {}
+        for _d, raw, stored, secs in week_rows:
+            canon = names.get(raw, raw)
+            entry = week_apps.setdefault(canon, [canon, stored, 0])
+            if raw == canon:
+                entry[1] = stored
+            entry[2] += int(secs)
+        for d, raw, stored, secs in week_rows:
             if d in per:
-                c = cat(names.get(name, name), stored)
+                canon = names.get(raw, raw)
+                c = cat(canon, week_apps[canon][1])
                 per[d]["total"] += secs
                 per[d]["categories"][c] = per[d]["categories"].get(c, 0) + secs
-        out["week"] = {"days": [per[d] for d in days], "apps": apps_between(week_first, today, APPS_MAX)}
-
-        prev = self.db.execute("SELECT day, SUM(seconds) FROM usage WHERE day >= ? AND day < ? GROUP BY day",
-                               (shift_day(today, -7), today)).fetchall()
-        used = [s for _d, s in prev if s > 0]
-        out["avg7"] = int(round(sum(used) / len(used))) if used else 0
-        out["avgDays"] = len(used)
+        week_app_list = [[a, cat(a, c), s] for a, c, s in sorted(week_apps.values(), key=lambda e: (-e[2], e[0]))[:APPS_MAX]]
+        out["week"] = {"days": [per[d] for d in days], "apps": week_app_list}
 
         year_first = shift_day(today, -370)
+        year_app_first = shift_day(today, -364)
         year = self.db.execute("SELECT day, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? GROUP BY day "
                                "ORDER BY day", (year_first, today)).fetchall()
+        used = [int(s) for d, s in year if avg_first <= d < today and s > 0]
+        out["avg7"] = int(round(sum(used) / len(used))) if used else 0
+        out["avgDays"] = len(used)
+        year_app_rows = self.db.execute(
+            "SELECT app, category, SUM(seconds) FROM usage WHERE day >= ? AND day <= ? GROUP BY app",
+            (year_app_first, today)).fetchall()
         out["year"] = {"first": year_first, "days": [[d, int(s)] for d, s in year if s > 0],
-                       "apps": apps_between(shift_day(today, -364), today, 12)}
+                       "apps": [[a, cat(a, c), s] for a, c, s in self.merged(year_app_rows, names)[:12]]}
         first = self.db.execute("SELECT MIN(day) FROM usage").fetchone()[0]
         out["firstDay"] = first or ""
 
         if app:
-            # The app's rows, and the ones written under a name it had before.
             rows = self.db.execute("SELECT day, category, SUM(seconds) FROM usage WHERE (app = ? OR app IN "
                                    "(SELECT old FROM alias WHERE name = ?)) AND day >= ? AND day <= ? "
                                    "GROUP BY day ORDER BY day", (app, app, shift_day(today, -29), today)).fetchall()
@@ -1128,14 +1135,20 @@ class Tracker:
         return int(gap)
 
     def take_back(self, cut):
-        """Un-count everything after wall time cut (idle since then)."""
+        """Un-count everything after wall time cut (idle since then), preserving
+        exact integer-second conservation between journal and store."""
         self.flush()
         keep = []
         for day, hour, app, start, end in self.journal:
             if end > cut:
-                self.store.take(day, hour, app, end - max(start, cut))
-                if start < cut:
-                    keep.append((day, hour, app, start, cut))
+                removed = int(end - max(start, cut))
+                if removed > 0:
+                    self.store.take(day, hour, app, removed)
+                    new_end = end - removed
+                    if new_end > start:
+                        keep.append((day, hour, app, start, new_end))
+                else:
+                    keep.append((day, hour, app, start, end))
             else:
                 keep.append((day, hour, app, start, end))
         self.journal = keep
