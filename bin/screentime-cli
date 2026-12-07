@@ -1,0 +1,117 @@
+#!/usr/bin/python3 -I
+"""Standalone Linux CLI, Waybar module, and systemd installer for Screen Time.
+
+Works on any Hyprland Linux desktop (no Omarchy required). Privacy-first:
+never stores window titles, URLs, or command arguments — only hourly per-app
+seconds in ~/.local/share/auxxed.screentime/usage.db.
+
+Usage:
+  screentime-cli [--today | --week | --json | --waybar | --resolve]
+  screentime-cli --install-service     install & start standalone systemd user daemon
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BRIDGE = os.path.join(ROOT, "bridge", "screentime.py")
+
+
+def fmt_dur(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    h, rem = divmod(seconds, 3600)
+    m = rem // 60
+    if h:
+        return f"{h}h {m:02d}m"
+    return f"{m}m"
+
+
+def run_bridge(args: list[str]) -> tuple[int, dict]:
+    res = subprocess.run(
+        ["/usr/bin/python3", "-I", "-S", BRIDGE] + args,
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    for line in reversed(res.stdout.splitlines()):
+        line = line.strip()
+        if line:
+            try:
+                return res.returncode, json.loads(line)
+            except ValueError:
+                pass
+    return res.returncode, {"ok": False, "error": res.stderr.strip() or "bridge failed"}
+
+
+def install_service() -> int:
+    unit_dir = os.path.expanduser("~/.config/systemd/user")
+    os.makedirs(unit_dir, exist_ok=True)
+    unit_path = os.path.join(unit_dir, "screentime.service")
+    unit = (
+        "[Unit]\n"
+        "Description=Privacy-first Screen Time daemon (Hyprland)\n"
+        "After=graphical-session.target\n"
+        "PartOf=graphical-session.target\n\n"
+        "[Service]\n"
+        f"ExecStart=/usr/bin/python3 -I -S {BRIDGE} daemon\n"
+        "Restart=on-failure\n"
+        "RestartSec=3\n\n"
+        "[Install]\n"
+        "WantedBy=graphical-session.target\n"
+    )
+    with open(unit_path, "w", encoding="utf-8") as fh:
+        fh.write(unit)
+    subprocess.run(["/usr/bin/systemctl", "--user", "daemon-reload"], check=False)
+    subprocess.run(["/usr/bin/systemctl", "--user", "enable", "--now", "screentime.service"], check=False)
+    print(f"Installed and enabled {unit_path}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    if "--install-service" in argv:
+        return install_service()
+    if "--resolve" in argv:
+        rc, data = run_bridge(["resolve"])
+        print(json.dumps(data, indent=2))
+        return rc
+    rc, rep = run_bridge(["report"])
+    if "--json" in argv:
+        print(json.dumps(rep, indent=2))
+        return rc
+    if not rep.get("ok"):
+        if "--waybar" in argv:
+            print(json.dumps({"text": "0m", "tooltip": rep.get("error", "No data"), "class": "idle"}))
+            return 0
+        print(f"Error: {rep.get('error', 'could not read report')}", file=sys.stderr)
+        return 1
+    day = rep.get("day") or {}
+    week = rep.get("week") or {}
+    today_sec = int(day.get("total") or 0)
+    top_apps = day.get("apps") or []
+    if "--waybar" in argv:
+        lines = [f"Today: {fmt_dur(today_sec)}"]
+        for app in top_apps[:5]:
+            lines.append(f"  {app.get('name', '?')}: {fmt_dur(app.get('seconds', 0))}")
+        out = {"text": fmt_dur(today_sec), "tooltip": "\n".join(lines), "class": "active" if today_sec else "idle"}
+        print(json.dumps(out, separators=(",", ":")))
+        return 0
+    if "--week" in argv:
+        print(f"Last 7 days: {fmt_dur(int(week.get('total') or 0))}")
+        for app in (week.get("apps") or [])[:10]:
+            print(f"  {fmt_dur(app.get('seconds', 0)):>8s}  {app.get('name', '?')}")
+        return 0
+    print(f"Today: {fmt_dur(today_sec)}")
+    for app in top_apps[:10]:
+        print(f"  {fmt_dur(app.get('seconds', 0)):>8s}  {app.get('name', '?')}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

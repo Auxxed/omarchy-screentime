@@ -1,4 +1,23 @@
-# Screen Time for Omarchy
+# Screen Time (for Hyprland & Omarchy)
+
+**Event-driven, zero-polling, privacy-first screen time tracking for Linux/Hyprland — compact local SQLite history, idle rollback, media/game awareness, 52-week heatmap, standalone CLI/Waybar/systemd support, and an Omarchy bar panel.**
+
+Website: **https://auxxed.github.io/omarchy-screentime/**
+
+### Standalone Hyprland / Waybar Quick Start (No Omarchy Needed)
+
+```bash
+git clone https://github.com/Auxxed/omarchy-screentime.git
+cd omarchy-screentime
+./bin/screentime-cli --install-service   # install & start systemd user daemon
+
+./bin/screentime-cli                     # today's total & top apps
+./bin/screentime-cli --week              # 7-day summary
+./bin/screentime-cli --waybar            # Waybar JSON {text, tooltip, class}
+./bin/screentime-cli --json              # full day/week/year report JSON
+```
+
+---
 
 Where your time goes, per app, kept on this computer.
 

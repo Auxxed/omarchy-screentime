@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen Time for Hyprland &amp; Linux — Privacy-First Activity Tracker</title>
+<meta name="description" content="Event-driven, zero-polling, privacy-first Screen Time tracker for Hyprland on Linux. SQLite storage, idle rollback, media/game awareness, 52-week heatmap, CLI, Waybar, and Omarchy panel.">
+<style>
+  :root {
+    --bg: #0a0c10;
+    --surface: #131720;
+    --surface-2: #1b2130;
+    --border: rgba(255,255,255,.09);
+    --text: #eef2fa;
+    --muted: #94a1b8;
+    --teal: #2dd4bf;
+    --blue: #60a5fa;
+    --violet: #a78bfa;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background:
+      radial-gradient(950px 500px at 80% -10%, rgba(45,212,191,.14), transparent 60%),
+      radial-gradient(800px 460px at 14% 12%, rgba(96,165,250,.13), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  a { color: var(--teal); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 800; font-size: 1.06rem; color: var(--text); display: flex; align-items: center; gap: 10px; }
+  .ring { width: 14px; height: 14px; border-radius: 50%; border: 3px solid var(--teal); border-top-color: var(--blue); box-shadow: 0 0 12px rgba(45,212,191,.5); }
+  nav { display: flex; gap: 22px; align-items: center; font-size: 0.94rem; }
+  nav a { color: var(--muted); }
+  nav a:hover { color: var(--text); text-decoration: none; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; font-size: 0.94rem; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .btn.primary { background: linear-gradient(135deg, #14b8a6, #3b82f6); border: none; color: #fff; }
+  .hero { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 42px; align-items: center; padding: 64px 0 48px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px; background: rgba(45,212,191,.13); border: 1px solid rgba(45,212,191,.3); color: var(--teal); font-size: 0.82rem; font-weight: 600; margin-bottom: 18px; }
+  h1 { font-size: clamp(2.1rem, 4.1vw, 3.2rem); line-height: 1.08; letter-spacing: -0.03em; margin: 0 0 18px; }
+  .lead { font-size: 1.06rem; color: var(--muted); margin: 0 0 26px; max-width: 56ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .dash { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 20px; box-shadow: 0 26px 65px rgba(0,0,0,.6); }
+  .dash-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px; }
+  .dash-top .big { font-size: 2rem; font-weight: 800; letter-spacing: -0.03em; }
+  .dash-top .meta { color: var(--teal); font-size: 0.84rem; font-weight: 600; }
+  .bar-row { margin-bottom: 12px; }
+  .bar-lbl { display: flex; justify-content: space-between; font-size: 0.84rem; margin-bottom: 5px; }
+  .bar-lbl span:last-child { color: var(--muted); }
+  .track { height: 8px; background: rgba(255,255,255,.07); border-radius: 999px; overflow: hidden; }
+  .fill { height: 100%; border-radius: 999px; }
+  .heat { display: grid; grid-template-columns: repeat(14, 1fr); gap: 4px; margin-top: 16px; }
+  .cell { aspect-ratio: 1; border-radius: 3px; background: rgba(45,212,191,.12); }
+  .c2 { background: rgba(45,212,191,.35); }
+  .c3 { background: rgba(45,212,191,.65); }
+  .c4 { background: rgba(45,212,191,.95); }
+  section { padding: 44px 0; }
+  h2 { font-size: 1.75rem; letter-spacing: -0.02em; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 26px; max-width: 66ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; }
+  .card h3 { margin: 0 0 8px; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+  .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--teal); margin-bottom: 8px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tab { padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-weight: 600; cursor: pointer; }
+  .tab.active { background: rgba(45,212,191,.16); border-color: rgba(45,212,191,.5); color: var(--teal); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  pre { background: #05070a; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; overflow-x: auto; font-size: 0.88rem; position: relative; }
+  code { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+  .copy-btn { position: absolute; top: 10px; right: 10px; font-size: 0.76rem; padding: 5px 10px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+  footer { border-top: 1px solid var(--border); padding: 30px 0 46px; color: var(--muted); font-size: 0.88rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 38px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="#"><span class="ring"></span>Screen Time</a>
+    <nav>
+      <a href="#why">Why It's Better</a>
+      <a href="#install">Install</a>
+      <a class="btn" href="https://github.com/Auxxed/omarchy-screentime">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <div>
+      <div class="pill">Hyprland Event Socket · Zero Polling · Privacy-First SQLite</div>
+      <h1>Accurate screen time on Linux that never stores your titles or URLs.</h1>
+      <p class="lead">
+        Listens directly to Hyprland's event socket with zero polling, writes compact hourly SQLite rows (~1–2 MB/year), subtracts idle time accurately, keeps counting during videos and controller games, and runs standalone on any Hyprland desktop (CLI + systemd + Waybar) or as an Omarchy bar panel.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="#install">Install on Hyprland</a>
+        <a class="btn" href="https://github.com/Auxxed/omarchy-screentime">View on GitHub</a>
+      </div>
+    </div>
+    <div class="dash" aria-hidden="true">
+      <div class="dash-top">
+        <div><div style="font-size:.76rem;color:var(--muted);text-transform:uppercase">Today</div><div class="big">4h 12m</div></div>
+        <div class="meta">7-day avg: 4h 40m</div>
+      </div>
+      <div class="bar-row"><div class="bar-lbl"><span>Claude Code</span><span>1h 54m</span></div><div class="track"><div class="fill" style="width:72%;background:var(--teal)"></div></div></div>
+      <div class="bar-row"><div class="bar-lbl"><span>Neovim</span><span>1h 12m</span></div><div class="track"><div class="fill" style="width:46%;background:var(--blue)"></div></div></div>
+      <div class="bar-row"><div class="bar-lbl"><span>Firefox</span><span>44m</span></div><div class="track"><div class="fill" style="width:28%;background:var(--violet)"></div></div></div>
+      <div class="bar-row"><div class="bar-lbl"><span>Cyberpunk 2077</span><span>22m</span></div><div class="track"><div class="fill" style="width:15%;background:#fbbf24"></div></div></div>
+      <div class="heat">
+        <div class="cell c2"></div><div class="cell c3"></div><div class="cell c4"></div><div class="cell c2"></div><div class="cell c3"></div><div class="cell"></div><div class="cell c2"></div>
+        <div class="cell c4"></div><div class="cell c3"></div><div class="cell c2"></div><div class="cell c3"></div><div class="cell c4"></div><div class="cell c3"></div><div class="cell c2"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="why">
+    <h2>Engineered Right From First Principles</h2>
+    <div class="grid">
+      <div class="card">
+        <div class="tag">Zero Polling</div>
+        <h3>Hyprland Event-Driven Daemon</h3>
+        <p>Reads Hyprland's IPC event socket directly and coalesces Alt-Tab bursts — zero subprocess spawning while you work.</p>
+      </div>
+      <div class="card">
+        <div class="tag">True Privacy</div>
+        <h3>No Titles, URLs, or Paths</h3>
+        <p>Stores only <code>(day, hour, app, category, seconds)</code> in a <code>0600</code> SQLite database. Never logs browser sites, window titles, or shell arguments.</p>
+      </div>
+      <div class="card">
+        <div class="tag">Smart Idle</div>
+        <h3>Media &amp; Game Aware</h3>
+        <p>Subtracts true idle minutes, ignores locked/suspended time via monotonic clock, and keeps counting while watching video or playing with a gamepad.</p>
+      </div>
+      <div class="card">
+        <div class="tag">Universal Hyprland</div>
+        <h3>Standalone CLI, systemd &amp; Waybar</h3>
+        <p>Install the background daemon with one command (<code>--install-service</code>) and query today, 7-day, or Waybar JSON from any Hyprland setup.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <div class="tabs">
+      <button class="tab active" onclick="showTab(this,'hypr')">Any Hyprland Desktop (CLI + Waybar)</button>
+      <button class="tab" onclick="showTab(this,'waybar')">Waybar Module</button>
+      <button class="tab" onclick="showTab(this,'omarchy')">Omarchy Bar Plugin</button>
+    </div>
+    <div id="hypr" class="pane active">
+      <pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code>git clone https://github.com/Auxxed/omarchy-screentime.git
+cd omarchy-screentime
+./bin/screentime-cli --install-service   # enables systemd user daemon
+
+./bin/screentime-cli                     # today's breakdown
+./bin/screentime-cli --week              # 7-day summary
+./bin/screentime-cli --json              # full day/week/year SQLite report</code></pre>
+    </div>
+    <div id="waybar" class="pane">
+      <pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code>"custom/screentime": {
+  "exec": "/path/to/omarchy-screentime/bin/screentime-cli --waybar",
+  "return-type": "json",
+  "interval": 60
+}</code></pre>
+    </div>
+    <div id="omarchy" class="pane">
+      <pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code>omarchy plugin add https://github.com/Auxxed/omarchy-screentime --enable</code></pre>
+    </div>
+  </section>
+
+  <footer>
+    <span>Screen Time for Hyprland &amp; Omarchy — MIT License</span>
+    <span><a href="https://github.com/Auxxed/omarchy-screentime">github.com/Auxxed/omarchy-screentime</a></span>
+  </footer>
+</div>
+<script>
+function showTab(btn, id) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById(id).classList.add('active');
+}
+function copyCode(btn) {
+  const txt = btn.nextElementSibling.textContent;
+  navigator.clipboard.writeText(txt).then(() => {
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 1500);
+  });
+}
+</script>
+</body>
+</html>
