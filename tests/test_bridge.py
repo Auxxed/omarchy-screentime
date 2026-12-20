@@ -230,6 +230,11 @@ class Names(unittest.TestCase):
         self.assertEqual(st.pretty_class("virt-manager"), "Virt manager")
         self.assertEqual(st.pretty_class("app-image-launcher"), "App image launcher")
         self.assertEqual(st.legacy_class_name("com-nuvio-app-MainKt"), "Com nuvio app MainKt")
+        # Path-like and URL-like classes never leak directory names, filenames, or sites.
+        self.assertEqual(st.pretty_class("/home/alice/PrivateDir/mytool"), "")
+        self.assertEqual(st.pretty_class("C:\\Users\\alice\\SecretProject\\game.exe"), "")
+        self.assertEqual(st.pretty_class("https://private.example/dashboard"), "")
+        self.assertEqual(st.legacy_class_name("/home/alice/PrivateDir/mytool"), "")
 
     def test_process_name(self):
         self.assertEqual(st.process_name(["/usr/bin/nvim", "file.txt"], "nvim"), "nvim")
@@ -241,24 +246,25 @@ class Names(unittest.TestCase):
         self.assertEqual(st.process_name(["node", "--inspect"], "node"), "node")
         self.assertEqual(st.process_name([], "btop"), "btop")
 
-    def test_webapp_host(self):
-        self.assertEqual(st.webapp_host("brave-discord.com__channels_@me-Default"), "discord.com")
-        self.assertEqual(st.webapp_host("brave-origin-web.whatsapp.com__-Default"), "web.whatsapp.com")
-        self.assertEqual(st.webapp_host("chrome-www.youtube.com__-Default"), "www.youtube.com")
-        self.assertEqual(st.webapp_host("chromium-app.zoom.us__wc_home-Profile_1"), "app.zoom.us")
-        self.assertIsNone(st.webapp_host("brave-browser"))
-        self.assertIsNone(st.webapp_host("brave-origin"))
-        self.assertIsNone(st.webapp_host("evil-discord.com__x"))
-        self.assertIsNone(st.webapp_host("brave-not a host__x"))
-
-    def test_site_name(self):
-        self.assertEqual(st.site_name("www.youtube.com"), "YouTube")
-        self.assertEqual(st.site_name("launchpad.37signals.com"), "37signals")
-        self.assertEqual(st.site_name("example.org"), "Example")
+    def test_webapp_class_detection(self):
+        self.assertTrue(st.is_webapp_class("evil-discord.com__x"))
+        self.assertTrue(st.is_webapp_class("custombrowser-private.example__-Default"))
+        self.assertTrue(st.is_webapp_class("omarchy-webapp-secret.example"))
+        self.assertTrue(st.is_webapp_class("org.gnome.Epiphany.WebApp_1234"))
+        self.assertTrue(st.is_webapp_class("https://private.example/app"))
+        self.assertFalse(st.is_webapp_class("io.github.lgse.Strata"))
+        self.assertFalse(st.is_webapp_class("com-nuvio-app-MainKt"))
+        self.assertFalse(st.is_webapp_class("steam_app_1422450"))
+        self.assertFalse(st.is_webapp_class("foot"))
 
     def test_browser_name(self):
         self.assertEqual(st.browser_name("brave-browser"), "Brave")
         self.assertEqual(st.browser_name("brave-origin"), "Brave")
+        self.assertEqual(st.browser_name("brave-discord.com__channels_@me-Default"), "Brave")
+        self.assertEqual(st.browser_name("brave-origin-web.whatsapp.com__-Default"), "Brave")
+        self.assertEqual(st.browser_name("chrome-www.youtube.com__-Default"), "Chrome")
+        self.assertEqual(st.browser_name("chromium-app.zoom.us__wc_home-Profile_1"), "Chromium")
+        self.assertEqual(st.browser_name("thorium-private.example__-Default"), "Thorium")
         self.assertEqual(st.browser_name("firefox"), "Firefox")
         self.assertEqual(st.browser_name("Chromium"), "Chromium")
         self.assertIsNone(st.browser_name("foot"))
@@ -270,9 +276,6 @@ class Names(unittest.TestCase):
         self.assertEqual(d["name"], "Files")
         self.assertEqual(d["wmclass"], "org.gnome.Nautilus")
         self.assertEqual(d["categories"], ["GNOME", "FileManager"])
-        self.assertEqual(st.exec_url_host("omarchy-launch-webapp https://discord.com/channels/@me"), "discord.com")
-        self.assertEqual(st.exec_url_host('chromium --app="https://Web.WhatsApp.com/"'), "web.whatsapp.com")
-        self.assertIsNone(st.exec_url_host("firefox %u"))
         self.assertEqual(st.parse_acf_name('"AppState"\n{\n"name"\t\t"Counter-Strike 2"\n}'), "Counter-Strike 2")
 
     def test_window_fields_never_keep_the_title(self):
@@ -349,18 +352,22 @@ class Resolving(unittest.TestCase):
         self.assertEqual(self.r.resolve(win("steam_app_570", 0, address="0x2"))["app"], "Dota 2")
         self.assertEqual(self.r.resolve(win("steam_app_99", 0, address="0x3"))["app"], "Steam game")
 
-    def test_non_steam_games_take_their_executable_name(self):
-        self.w.process(450, "sp26-cod.exe", args=["S:\\Games\\Some Game\\sp26-cod.exe", "-token"],
+    def test_non_steam_games_never_leak_paths_or_filenames(self):
+        self.w.process(450, "sp26-cod.exe", args=["S:\\PrivateClient\\SecretGame\\sp26-cod.exe", "-token"],
                        env={"SteamAppId": "default"})
-        self.assertEqual(self.r.resolve(win("steam_app_default", 450)),
-                         {"app": "Some Game", "category": "Games", "kind": "game"})
-        self.assertEqual(self.r.resolve(win("steam_app_default", 0, address="0x2"))["app"], "Steam game")
-        self.assertEqual(st.exe_name(["/opt/game/Game.x86_64"], ""), "Game")
-        self.assertEqual(st.exe_name(["S:\\auxxed\\Call of Duty 4\\game\\game\\sp26\\sp26-cod.exe"], ""), "Call of Duty 4")
-        self.assertEqual(st.exe_name(["C:\\Binaries\\Win64\\hl2.exe"], ""), "Hl2")
-        self.assertEqual(st.exe_name(["sp26-cod.exe"], ""), "Sp26 cod")
-        self.assertEqual(st.exe_name([], ""), "")
-        self.assertEqual(st.exe_name([os.path.expanduser("~/.local/bin/thing.x86_64")], ""), "Thing")
+        out = self.r.resolve(win("steam_app_default", 450))
+        self.assertEqual(out, {"app": "Steam game", "category": "Games", "kind": "game"})
+        for secret in ("PrivateClient", "SecretGame", "sp26", "token"):
+            self.assertNotIn(secret, json.dumps(out))
+        self.w.process(451, "mygame.x86_64", args=["/home/alice/PrivateDir/mygame.x86_64"])
+        self.assertEqual(self.r.resolve(win("steam_app_default", 451, address="0x2")),
+                         {"app": "Steam game", "category": "Games", "kind": "game"})
+        self.assertEqual(self.r.resolve(win("steam_app_default", 0, address="0x3"))["app"], "Steam game")
+        # Path-like window classes never leak directory or file names either.
+        self.assertIsNone(self.r.resolve(win("/home/alice/PrivateDir/secret-tool", 0, address="0x4")))
+        self.w.process(452, "tool.exe", env={"SteamAppId": "999999"})
+        self.assertEqual(self.r.resolve(win("Z:\\PrivateDir\\secret.exe", 452, address="0x5")),
+                         {"app": "Steam game", "category": "Games", "kind": "game"})
 
     def test_steam_games_by_environment(self):
         self.w.process(400, "hl2_linux", env={"HOME": "/x", "SteamAppId": "1422450", "SECRET": "no"})
@@ -369,11 +376,25 @@ class Resolving(unittest.TestCase):
         self.w.process(401, "tool", env={"SteamAppId": "0"})
         self.assertEqual(self.r.resolve(win("tool", 401, address="0x9"))["category"], "Other")
 
-    def test_web_apps_take_their_desktop_name(self):
+    def test_web_apps_never_identify_sites(self):
         self.assertEqual(self.r.resolve(win("brave-discord.com__channels_@me-Default")),
-                         {"app": "Discord", "category": "Chat", "kind": "webapp"})
-        self.assertEqual(self.r.resolve(win("brave-www.youtube.com__-Default", address="0x2"))["category"], "Media")
-        self.assertEqual(self.r.resolve(win("brave-launchpad.37signals.com__-Default", address="0x3"))["app"], "37signals")
+                         {"app": "Brave", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("brave-www.youtube.com__-Default", address="0x2")),
+                         {"app": "Brave", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("brave-launchpad.37signals.com__-Default", address="0x3")),
+                         {"app": "Brave", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("chrome-private.bank.example__login-Default", address="0x4")),
+                         {"app": "Chrome", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("chromium-app.zoom.us__wc_home-Profile_1", address="0x5")),
+                         {"app": "Chromium", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("thorium-secret-health.example__-Default", address="0x6")),
+                         {"app": "Thorium", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("custombrowser-private-site.example__-Default", address="0x7")),
+                         {"app": "Web App", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("omarchy-webapp-secret.example", address="0x8")),
+                         {"app": "Web App", "category": "Web", "kind": "browser"})
+        self.assertEqual(self.r.resolve(win("https://private.example/account", address="0x9")),
+                         {"app": "Web App", "category": "Web", "kind": "browser"})
 
     def test_browsers_never_count_per_site(self):
         self.assertEqual(self.r.resolve(win("brave-origin")), {"app": "Brave", "category": "Web", "kind": "browser"})
@@ -782,7 +803,106 @@ class Reports(unittest.TestCase):
 
     def test_database_is_private(self):
         self.assertEqual(os.stat(self.store.path).st_mode & 0o777, 0o600)
-        self.assertEqual(os.stat(os.path.dirname(self.store.path)).st_mode & 0o077, 0)
+        self.assertEqual(os.stat(os.path.dirname(self.store.path)).st_mode & 0o777, 0o700)
+        for suffix in ("-wal", "-shm"):
+            p = self.store.path + suffix
+            if os.path.exists(p):
+                self.assertEqual(os.stat(p).st_mode & 0o777, 0o600, p)
+
+    def test_database_tightens_preexisting_permissive_modes(self):
+        d = os.path.join(self.tmp.name, "permissive")
+        os.mkdir(d, 0o755)
+        os.chmod(d, 0o755)
+        db_path = os.path.join(d, "usage.db")
+        # Create valid db + sidecar files with world-readable permissions.
+        db = sqlite3.connect(db_path)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE t (x INTEGER)")
+        db.commit()
+        db.close()
+        for suffix in ("", "-wal", "-shm", "-journal", ".lock"):
+            p = db_path + suffix
+            if not os.path.exists(p):
+                with open(p, "wb") as fh:
+                    fh.write(b"")
+            os.chmod(p, 0o644)
+        store = st.Store(db_path)
+        lock = st.lock_dir(db_path + ".lock")
+        try:
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+            for suffix in ("", "-wal", "-shm", "-journal", ".lock"):
+                p = db_path + suffix
+                if os.path.exists(p):
+                    self.assertEqual(os.stat(p).st_mode & 0o777, 0o600, p)
+        finally:
+            if lock is not None:
+                os.close(lock)
+            store.close()
+
+    def test_database_refuses_symlink_directory(self):
+        real_dir = os.path.join(self.tmp.name, "real_dir")
+        os.mkdir(real_dir, 0o755)
+        os.chmod(real_dir, 0o755)
+        link_dir = os.path.join(self.tmp.name, "link_dir")
+        os.symlink(real_dir, link_dir)
+        with self.assertRaises(OSError):
+            st.Store(os.path.join(link_dir, "usage.db"))
+        with self.assertRaises(OSError):
+            st.lock_dir(os.path.join(link_dir, "usage.db.lock"))
+        # Target directory permissions were never altered and no db was created inside.
+        self.assertEqual(os.stat(real_dir).st_mode & 0o777, 0o755)
+        self.assertEqual(os.listdir(real_dir), [])
+        # Dangling directory symlink is also refused.
+        dangling = os.path.join(self.tmp.name, "dangling_dir")
+        os.symlink(os.path.join(self.tmp.name, "nowhere"), dangling)
+        with self.assertRaises(OSError):
+            st.Store(os.path.join(dangling, "usage.db"))
+
+    def test_database_refuses_symlink_db_and_sidecars(self):
+        outside = os.path.join(self.tmp.name, "outside.dat")
+        with open(outside, "wb") as fh:
+            fh.write(b"keep")
+        os.chmod(outside, 0o644)
+        # Symlinked database file (live and dangling).
+        d1 = os.path.join(self.tmp.name, "sym_db")
+        os.mkdir(d1, 0o700)
+        os.symlink(outside, os.path.join(d1, "usage.db"))
+        with self.assertRaises(OSError):
+            st.Store(os.path.join(d1, "usage.db"))
+        self.assertEqual(os.stat(outside).st_mode & 0o777, 0o644)
+        os.unlink(os.path.join(d1, "usage.db"))
+        os.symlink(os.path.join(self.tmp.name, "missing"), os.path.join(d1, "usage.db"))
+        with self.assertRaises(OSError):
+            st.Store(os.path.join(d1, "usage.db"))
+        # Symlinked lock file.
+        os.symlink(outside, os.path.join(d1, "usage.db.lock"))
+        with self.assertRaises(OSError):
+            st.lock_dir(os.path.join(d1, "usage.db.lock"))
+        # Symlinked SQLite sidecars (-wal, -shm, -journal).
+        for suffix in ("-wal", "-shm", "-journal"):
+            d2 = os.path.join(self.tmp.name, "sym_" + suffix.lstrip("-"))
+            os.mkdir(d2, 0o700)
+            db_path = os.path.join(d2, "usage.db")
+            os.symlink(outside, db_path + suffix)
+            with self.assertRaises(OSError):
+                st.Store(db_path)
+            self.assertEqual(os.stat(outside).st_mode & 0o777, 0o644)
+            os.unlink(db_path + suffix)
+            os.symlink(os.path.join(self.tmp.name, "missing"), db_path + suffix)
+            with self.assertRaises(OSError):
+                st.Store(db_path)
+
+    def test_database_refuses_non_regular_files(self):
+        d = os.path.join(self.tmp.name, "fifo_dir")
+        os.mkdir(d, 0o700)
+        fifo = os.path.join(d, "usage.db")
+        os.mkfifo(fifo, 0o600)
+        with self.assertRaises(OSError):
+            st.Store(fifo)
+        os.unlink(fifo)
+        os.mkfifo(fifo + "-wal", 0o600)
+        with self.assertRaises(OSError):
+            st.Store(fifo)
 
 
 # ------------------------------------------------------------------ daemon
@@ -851,22 +971,23 @@ class Daemon(unittest.TestCase):
         self.hypr.push("activewindow>>brave-discord.com__channels_@me-Default,DM with someone")
         self.hypr.push("activewindowv2>>55aa02")
         live = self.read(p, "live")
-        self.assertEqual((live["app"], live["category"]), ("Discord", "Chat"))
+        self.assertEqual((live["app"], live["category"]), ("Brave", "Web"))
         time.sleep(1.1)
         self.send(p, cmd="report", app="Claude Code")
         rep = self.read(p, "report")
         apps = {a: s for a, _c, s in rep["day"]["apps"]}
         self.assertGreaterEqual(apps["Claude Code"], 1)
-        self.assertGreaterEqual(apps["Discord"], 1)
+        self.assertGreaterEqual(apps["Brave"], 1)
+        self.assertNotIn("Discord", apps)
         self.assertEqual(rep["app"]["name"], "Claude Code")
         self.assertLess(rep["ms"], 100)
         p.stdin.close()
         self.assertEqual(p.wait(5), 0)
         self.assertEqual(p.stderr.read(), b"")
-        # Titles never reach the disk.
+        # Titles and website identifiers never reach the disk.
         for name in os.listdir(os.path.dirname(self.db)):
             data = pathlib.Path(os.path.dirname(self.db), name).read_bytes()
-            for secret in (b"secret-window-title", b"DM with someone", b"channels"):
+            for secret in (b"secret-window-title", b"DM with someone", b"channels", b"discord.com", b"Discord"):
                 self.assertNotIn(secret, data, name)
 
     def test_only_asks_hyprland_on_change(self):
@@ -1044,6 +1165,17 @@ class Daemon(unittest.TestCase):
         bad = subprocess.run([sys.executable, "-I", "-S", str(BRIDGE), "nope"], capture_output=True, timeout=10)
         self.assertEqual(bad.returncode, 2)
         self.assertFalse(json.loads(bad.stdout)["ok"])
+
+    def test_daemon_rejects_symlink_database(self):
+        os.makedirs(os.path.dirname(self.db), mode=0o700, exist_ok=True)
+        outside = os.path.join(self.dir, "outside.db")
+        with open(outside, "wb") as fh:
+            fh.write(b"")
+        os.symlink(outside, self.db)
+        p = self.start()
+        err = self.read(p, "error")
+        self.assertIn("database", err["message"].lower())
+        self.assertEqual(p.wait(5), 1)
 
 
 if __name__ == "__main__":

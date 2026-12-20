@@ -19,8 +19,9 @@ What is stored: per local day and hour, per app name, the seconds it was
 focused, and its category. Window titles are never stored, and never kept:
 the app name comes from the window class, the desktop file, the command in
 the foreground of a terminal (a short whitelist; anything else counts as
-the terminal), a Steam game's manifest, or a web app's own desktop entry.
-Browsers count as the browser, never per site.
+the terminal), or a Steam game's app manifest (non-Steam shortcuts without
+an app id count generically as "Steam game"). Browsers and browser web-app
+windows count as the browser (or "Web App"), never per site.
 
 The daemon's stdin commands (one JSON object per line):
 
@@ -40,6 +41,7 @@ and what it says (one JSON object per line): {"ev": "ready"}, {"ev": "live",
 """
 
 import datetime
+import errno
 import fcntl
 import json
 import math
@@ -49,6 +51,7 @@ import select
 import signal
 import socket
 import sqlite3
+import stat
 import sys
 import time
 
@@ -165,31 +168,18 @@ COMMANDS = {
 SHELLS = {"bash", "zsh", "fish", "sh", "dash", "nu", "ksh", "tcsh", "csh", "xonsh", "elvish", "osh", "ysh"}
 INTERPRETERS = {"node", "nodejs", "python", "python3", "ruby", "perl", "deno", "bun"}
 
-# Browsers count as the browser, never per site.
+# Browsers and browser --app / PWA windows count as the browser, never per site.
 BROWSERS = (
-    ("brave", "Brave"), ("chromium", "Chromium"), ("google-chrome", "Chrome"), ("chrome", "Chrome"),
+    ("brave", "Brave"), ("chromium", "Chromium"), ("ungoogled-chromium", "Chromium"),
+    ("google-chrome", "Chrome"), ("chrome", "Chrome"),
     ("firefox", "Firefox"), ("org.mozilla.firefox", "Firefox"), ("zen", "Zen"), ("librewolf", "LibreWolf"),
     ("microsoft-edge", "Edge"), ("msedge", "Edge"), ("vivaldi", "Vivaldi"), ("helium", "Helium"),
-    ("opera", "Opera"), ("floorp", "Floorp"), ("waterfox", "Waterfox"), ("qutebrowser", "qutebrowser"),
+    ("thorium", "Thorium"), ("opera", "Opera"), ("floorp", "Floorp"), ("waterfox", "Waterfox"),
+    ("qutebrowser", "qutebrowser"), ("org.gnome.epiphany", "Web"), ("epiphany", "Web"),
 )
-# The class prefixes Chromium-based browsers give a web app window
-# (omarchy-launch-webapp runs the browser with --app=URL): brave-<host>__<path>-Default.
-WEBAPP_PREFIXES = (
-    "brave-origin-beta", "brave-origin-nightly", "brave-origin", "brave-browser-beta", "brave-browser-nightly",
-    "brave-browser", "brave", "google-chrome-beta", "google-chrome-unstable", "google-chrome", "chrome",
-    "chromium", "microsoft-edge", "msedge", "vivaldi", "helium", "thorium", "opera",
-)
-HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9-]{1,63})+")
-
-SITES = {
-    "youtube.com": ("YouTube", "Media"), "music.youtube.com": ("YouTube Music", "Media"),
-    "netflix.com": ("Netflix", "Media"), "twitch.tv": ("Twitch", "Media"), "open.spotify.com": ("Spotify", "Media"),
-    "discord.com": ("Discord", "Chat"), "web.whatsapp.com": ("WhatsApp", "Chat"),
-    "messages.google.com": ("Google Messages", "Chat"), "app.slack.com": ("Slack", "Chat"),
-    "web.telegram.org": ("Telegram", "Chat"), "mail.google.com": ("Gmail", "Chat"), "app.hey.com": ("HEY", "Chat"),
-    "x.com": ("X", "Web"), "github.com": ("GitHub", "Code"), "chatgpt.com": ("ChatGPT", "Code"),
-    "claude.ai": ("Claude", "Code"), "grok.com": ("Grok", "Code"), "app.zoom.us": ("Zoom", "Chat"),
-}
+# Chromium --app / generic webapp classes that didn't match a known browser
+# prefix still collapse to "Web App" so hostnames never leak as app labels.
+WEBAPP_CLASS_RE = re.compile(r"(?:^|[-._])webapp(?:$|[-._])|__|://", re.IGNORECASE)
 
 LABELS = {
     "Steam": "Games", "Lutris": "Games", "Heroic Games Launcher": "Games", "RetroArch": "Games",
@@ -229,6 +219,8 @@ def legacy_class_name(cls):
     """What 1.0.0 called a window no desktop entry names. Kept only to find
     the history rows that belong under the name such a window has now."""
     name = clean(cls, 80)
+    if not name or "/" in name or "\\" in name or "://" in name:
+        return ""
     if "." in name:
         parts = [p for p in name.split(".") if p]
         if len(parts) >= 2 and parts[0].lower() in ID_PREFIXES:
@@ -242,8 +234,11 @@ def legacy_class_name(cls):
 def pretty_class(cls):
     """A readable name from a bare window class: io.github.lgse.Strata reads
     as Strata, org.telegram.desktop as Telegram, yad as Yad, and a JVM app's
-    main class (com-nuvio-app-MainKt) as Nuvio."""
+    main class (com-nuvio-app-MainKt) as Nuvio. Path-like or URL-like classes
+    are rejected so directory names, filenames, and sites never leak."""
     name = clean(cls, 80)
+    if not name or "/" in name or "\\" in name or "://" in name:
+        return ""
     parts = [p for p in name.split(".") if p]
     hyphens = [p for p in name.split("-") if p]
     if "." not in name and len(hyphens) >= 3 and hyphens[0].lower() in JVM_PREFIXES:
@@ -284,69 +279,17 @@ def process_name(args, comm):
     return first or comm
 
 
-# The login name never becomes an app name.
-USER = os.path.basename(os.path.expanduser("~")).lower()
-
-# Folders that hold a game's executable without naming the game.
-GENERIC_DIRS = {
-    "game", "games", "bin", "bin32", "bin64", "binaries", "win64", "win32", "x64", "x86", "x86_64", "retail",
-    "data", "common", "steamapps", "drive_c", "program files", "program files (x86)", "app", "client",
-    "shipping", "release", "build", "linux", "windows", "launcher", "pfx",
-    "opt", "usr", "home", "share", "local", "mnt", "media", "run", "tmp", "srv", "users", "downloads",
-}
-
-
-def exe_name(args, comm):
-    """A game's name from its executable's path when nothing else names it:
-    the nearest folder above it that is not a generic one (Game, Binaries,
-    Win64...) and not the executable's own short name, so
-    S:\\Games\\Call of Duty 4\\game\\sp26\\sp26-cod.exe reads as Call of Duty 4.
-    Only that one folder name is kept."""
-    first = args[0] if args and args[0] else comm
-    parts = [x for x in re.split(r"[\\/]", first) if x]
-    if not parts:
-        return ""
-    stem = re.sub(r"\.(?:exe|x86_64|x86|bin|sh|AppImage)$", "", parts[-1], flags=re.IGNORECASE)
-    low = stem.lower()
-    for folder in reversed(parts[-5:-1]):
-        f = folder.lower()
-        if (f in GENERIC_DIRS or f.endswith(":") or f.startswith(".") or f == USER
-                or (len(f) <= 6 and low.startswith(f)) or f == low):
-            continue
-        return clean(folder)
-    return pretty_class(stem)
-
-
-def webapp_host(cls):
-    """The site of a Chromium --app window's class, or None."""
-    low = (cls or "").lower()
-    if "__" not in low:
-        return None
-    head = low.split("__", 1)[0]
-    for prefix in WEBAPP_PREFIXES:
-        if head.startswith(prefix + "-"):
-            host = head[len(prefix) + 1:]
-            if HOST_RE.fullmatch(host):
-                return host
-    return None
-
-
-def site_name(host):
-    """A web app's name from its host when no desktop entry names it."""
-    bare = host[4:] if host.startswith("www.") else host
-    if bare in SITES:
-        return SITES[bare][0]
-    labels = bare.split(".")
-    core = labels[-2] if len(labels) >= 2 else labels[0]
-    return clean(core[:1].upper() + core[1:])
-
-
 def browser_name(cls):
     low = (cls or "").lower()
     for prefix, name in BROWSERS:
         if low == prefix or low.startswith(prefix + "-") or low.startswith(prefix + "."):
             return name
     return None
+
+
+def is_webapp_class(cls):
+    """Whether a window class looks like a browser --app / PWA / webapp window."""
+    return bool(cls and WEBAPP_CLASS_RE.search(cls))
 
 
 def desktop_category(categories):
@@ -386,15 +329,6 @@ def parse_desktop(text):
     return out
 
 
-def exec_url_host(exec_line):
-    """The host of the URL a web app's Exec line opens, or None."""
-    m = re.search(r"(?:omarchy-launch-webapp\s+|--app=)[\"']?https?://([^/\s\"':?#]+)", exec_line or "")
-    if not m:
-        return None
-    host = m.group(1).lower()
-    return host if HOST_RE.fullmatch(host) else None
-
-
 def parse_acf_name(text):
     m = ACF_NAME.search(text or "")
     return clean(m.group(1)) if m else ""
@@ -412,14 +346,13 @@ def read_small(path, limit=FILE_MAX):
 
 
 class Desktop:
-    """Desktop entries, by window class and by desktop id, and web apps by
-    the host they open. Read once, again only when a folder changed."""
+    """Desktop entries, by window class and by desktop id. Read once, again
+    only when a folder changed."""
 
     def __init__(self, dirs):
         self.dirs = list(dirs)
         self.by_class = {}
         self.by_id = {}
-        self.by_host = {}
         self.stamp = None
         self.checked = -1e9
 
@@ -441,7 +374,7 @@ class Desktop:
         if stamp == self.stamp:
             return
         self.stamp = stamp
-        self.by_class, self.by_id, self.by_host = {}, {}, {}
+        self.by_class, self.by_id = {}, {}
         seen = 0
         for d in self.dirs:
             try:
@@ -464,11 +397,6 @@ class Desktop:
                     self.by_id.setdefault("." + ident.rsplit(".", 1)[-1], entry)
                 if entry["wmclass"]:
                     self.by_class.setdefault(entry["wmclass"].lower(), entry)
-                host = exec_url_host(entry["exec"])
-                if host:
-                    self.by_host.setdefault(host, entry)
-                    if host.startswith("www."):
-                        self.by_host.setdefault(host[4:], entry)
 
     def lookup(self, cls):
         self.refresh()
@@ -477,10 +405,6 @@ class Desktop:
             return None
         return (self.by_class.get(low) or self.by_id.get(low)
                 or (self.by_id.get("." + low.rsplit(".", 1)[-1]) if "." in low else None))
-
-    def webapp(self, host):
-        self.refresh()
-        return self.by_host.get(host) or self.by_host.get("www." + host)
 
 
 class Proc:
@@ -641,20 +565,14 @@ class Resolver:
             name = self.steam_name(m.group(1))
             return {"app": name or "Steam game", "category": "Games", "kind": "game"}
         if cls.lower().startswith("steam_app_"):
-            # A game Steam runs through Proton without an app id (a non-Steam
-            # shortcut): named after its executable.
-            name = exe_name(self.proc.cmdline(pid), self.proc.comm(pid)) if pid > 0 else ""
-            return {"app": name or "Steam game", "category": "Games", "kind": "game"}
-        host = webapp_host(cls)
-        if host:
-            entry = self.desktop.webapp(host)
-            bare = host[4:] if host.startswith("www.") else host
-            cat = SITES[bare][1] if bare in SITES else "Web"
-            name = entry["name"] if entry else site_name(host)
-            return {"app": name, "category": LABELS.get(name, cat), "kind": "webapp"}
+            # A non-Steam Proton shortcut has no Steam app id: count it
+            # generically rather than reading executable paths or folders.
+            return {"app": "Steam game", "category": "Games", "kind": "game"}
         browser = browser_name(cls)
         if browser:
             return {"app": browser, "category": "Web", "kind": "browser"}
+        if is_webapp_class(cls):
+            return {"app": "Web App", "category": "Web", "kind": "browser"}
         comm = self.proc.comm(pid) if pid > 0 else ""
         entry = self.desktop.lookup(cls)
         if comm in TERMINAL_COMMS or cls.lower() in TERMINAL_CLASSES:
@@ -818,20 +736,108 @@ CREATE TABLE IF NOT EXISTS alias (
 """
 
 
+DB_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def open_private_dir(directory):
+    """Ensure directory exists, is not a symlink, is owned by the current user,
+    and has mode 0700. Returns an open O_DIRECTORY file descriptor."""
+    target = directory.rstrip("/") or "/"
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        parent = os.path.dirname(target)
+        if parent and parent != target:
+            os.makedirs(parent, exist_ok=True)
+        old = os.umask(0o077)
+        try:
+            os.mkdir(target, 0o700)
+        except FileExistsError:
+            pass
+        finally:
+            os.umask(old)
+    dfd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(dfd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise OSError(errno.ENOTDIR, "Not a directory", target)
+        if st.st_uid != os.geteuid():
+            raise PermissionError(errno.EPERM, "Data directory is not owned by the current user", target)
+        os.fchmod(dfd, 0o700)
+    except BaseException:
+        os.close(dfd)
+        raise
+    return dfd
+
+
+def secure_private_file(dfd, name, create=False):
+    """Open name inside dir_fd dfd without following symlinks, verify it is a
+    regular file owned by the current user, tighten its mode to 0600, and
+    return the open file descriptor (or None if create is False and missing)."""
+    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    if create:
+        flags |= os.O_RDWR | os.O_CREAT
+    else:
+        flags |= os.O_RDONLY
+    old = os.umask(0o077) if create else None
+    try:
+        fd = os.open(name, flags, 0o600, dir_fd=dfd)
+    except FileNotFoundError:
+        if not create:
+            return None
+        raise
+    finally:
+        if old is not None:
+            os.umask(old)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "Not a regular file", name)
+        if st.st_uid != os.geteuid():
+            raise PermissionError(errno.EPERM, "File is not owned by the current user", name)
+        os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 class Store:
     """Seconds per (local day, hour, app). One small row per app per hour."""
 
     def __init__(self, path):
         self.path = path
+        self.db = None
         directory = os.path.dirname(path)
-        if directory:
-            os.makedirs(directory, mode=0o700, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-        os.close(fd)
-        self.db = sqlite3.connect(path, timeout=5, isolation_level=None)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=NORMAL")
-        self.db.executescript(SCHEMA)
+        name = os.path.basename(path)
+        if not name:
+            raise OSError(errno.EINVAL, "Invalid database path", path)
+        dfd = open_private_dir(directory) if directory else os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            fd = secure_private_file(dfd, name, create=True)
+            os.close(fd)
+            for suffix in DB_SIDECARS:
+                sfd = secure_private_file(dfd, name + suffix, create=False)
+                if sfd is not None:
+                    os.close(sfd)
+            old_umask = os.umask(0o077)
+            try:
+                self.db = sqlite3.connect(path, timeout=5, isolation_level=None)
+                self.db.execute("PRAGMA journal_mode=WAL")
+                self.db.execute("PRAGMA synchronous=NORMAL")
+                self.db.executescript(SCHEMA)
+            except BaseException:
+                if self.db is not None:
+                    self.close()
+                raise
+            finally:
+                os.umask(old_umask)
+            for suffix in ("",) + DB_SIDECARS:
+                sfd = secure_private_file(dfd, name + suffix, create=False)
+                if sfd is not None:
+                    os.close(sfd)
+        finally:
+            os.close(dfd)
 
     def close(self):
         try:
@@ -840,9 +846,12 @@ class Store:
             pass
 
     def gone(self):
-        """Whether the database file was deleted under the open handle
-        (writes would then go nowhere)."""
-        return not os.path.exists(self.path)
+        """Whether the database file was deleted or replaced under the open
+        handle (writes would then go nowhere)."""
+        try:
+            return not stat.S_ISREG(os.lstat(self.path).st_mode)
+        except OSError:
+            return True
 
     def add(self, day, hour, app, category, seconds):
         if seconds <= 0:
@@ -1202,7 +1211,15 @@ class Tracker:
 # ------------------------------------------------------------------ daemon
 
 def lock_dir(path):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    directory = os.path.dirname(path)
+    name = os.path.basename(path)
+    if not name:
+        raise OSError(errno.EINVAL, "Invalid lock path", path)
+    dfd = open_private_dir(directory) if directory else os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fd = secure_private_file(dfd, name, create=True)
+    finally:
+        os.close(dfd)
     for _ in range(20):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1540,7 +1557,6 @@ def main(argv):
         emit({"ev": "error", "message": "Not running under Hyprland"})
         return 3
     try:
-        os.makedirs(os.path.dirname(opts["db"]) or ".", mode=0o700, exist_ok=True)
         lock = lock_dir(opts["db"] + ".lock")
     except OSError as exc:
         emit({"ev": "error", "message": "The data folder is not writable: %s" % clean(str(exc), 200)})
@@ -1548,7 +1564,15 @@ def main(argv):
     if lock is None:
         emit({"ev": "error", "message": "Another screen time daemon is running"})
         return 4
-    daemon = Daemon(opts)
+    try:
+        daemon = Daemon(opts)
+    except (OSError, sqlite3.Error) as exc:
+        try:
+            os.close(lock)
+        except OSError:
+            pass
+        emit({"ev": "error", "message": "The database could not be opened: %s" % clean(str(exc), 200)})
+        return 1
 
     def stop(_signum, _frame):
         raise SystemExit(0)

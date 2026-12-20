@@ -43,7 +43,7 @@ I read the four most popular ones: agx.screen-time (38 stars), rimuru.screentime
 | Away from the computer | agx keeps counting until the screensaver starts | IdleMonitor stops counting after 5 minutes without input (you can change it) and **takes those 5 minutes back**. |
 | Watching or playing | Counted as idle, or not handled | Counting goes on while you're away if media plays in the focused app (MPRIS, matched to the window), the window shows a video or game (Hyprland's content type), it holds an idle inhibitor (Wayland's, or a logind one taken by the app or a child such as `systemd-inhibit --what=idle`), or it's a game (a controller isn't desktop input; this can be turned off). |
 | Locked or asleep | Partly | Never counted. Sleep can't count, because time is measured on the monotonic clock. A lock is noticed when you come back from idle, and then checked every 5 s until you unlock, only while it's locked. The screensaver window doesn't count. |
-| Names | ricky stores the browser site and the terminal's working directory; rimuru stores the project folder | Window titles are never stored or kept. Terminals name a short whitelist of commands (Claude Code, Neovim, SSH, btop, Lazygit and others); anything else counts as the terminal, so your own scripts' names stay private. Steam games come from their app manifest (`steam_app_<id>`, or `SteamAppId` in the game's environment); a non-Steam game run through Proton (`steam_app_default`) takes the name of the folder it's installed in, skipping generic ones like `game` or `Win64`, and never your login name. Omarchy web apps take their own desktop entry's name (Discord, WhatsApp). Browsers count as the browser, never per site. Everything else uses its desktop file's Name, found by the window class or, failing that, by the process name (a JVM app's class is its main class: `com-nuvio-app-MainKt` is Nuvio). With no desktop file the class is tidied: the last part of an application id that says something (`org.telegram.desktop` is Telegram). |
+| Names | ricky stores the browser site and the terminal's working directory; rimuru stores the project folder | Window titles are never stored or kept. Terminals name a short whitelist of commands (Claude Code, Neovim, SSH, btop, Lazygit and others); anything else counts as the terminal, so your own scripts' names stay private. Steam games come from their app manifest (`steam_app_<id>`, or `SteamAppId` in the game's environment); non-Steam shortcuts without a Steam app id (`steam_app_default`) count generically as `Steam game` rather than reading executable paths or folders. Browsers and browser web-app/PWA windows count as the browser (or `Web App`), never per site. Everything else uses its desktop file's Name, found by the window class or, failing that, by the process name (a JVM app's class is its main class: `com-nuvio-app-MainKt` is Nuvio). With no desktop file the class is tidied: the last part of an application id that says something (`org.telegram.desktop` is Telegram). |
 | Day, week, year | agx: donut, 52-week trend, yearly overview | All three, plus each app's own week, and a heatmap that follows your goal when you have one. |
 | Theme | Some hard-code colours | Every colour comes from the theme: the accent, hues stepped around it, and the foreground's dim and faint tints. |
 
@@ -51,13 +51,13 @@ Not taken: yass's overlay that covers an over-budget app's window until midnight
 
 ## Exactly what is stored
 
-`~/.local/share/auxxed.screentime/usage.db` (sqlite, folder 0700, file 0600):
+`~/.local/share/auxxed.screentime/usage.db` (sqlite; data folder enforced `0700`, database, lock, and SQLite sidecar files enforced `0600` on every start, symlinks refused):
 
 - `usage`: local date, hour (0–23), app name, category, seconds. Example: `2026-10-20 | 14 | Claude Code | Code | 1820`.
 - `state`: one row recording where counting stood at the last write (app name, time, boot id), so the next daemon can pick up after a reload.
 - `alias`: old app name, the name it has now. When an app gets a better name (1.0.1 renamed `Com nuvio app MainKt` to Nuvio), its history is not rewritten: reports read the old rows under the new name. Delete the row and the old name is back.
 
-That's everything. No window titles, no URLs or sites, no file names, no working directories, no command arguments. Rows older than about two years are pruned when the daemon starts. The panel's settings (goal, category changes, paused) live on the bar entry in `~/.config/omarchy/shell.json`.
+That's everything. No window titles, no URLs or sites (including browser web-app/PWA windows, which count as the browser or `Web App`), no file names, no directory names, no command arguments. Rows older than about two years are pruned when the daemon starts. The panel's settings (goal, category changes, paused) live on the bar entry in `~/.config/omarchy/shell.json`.
 
 To look at the data yourself:
 

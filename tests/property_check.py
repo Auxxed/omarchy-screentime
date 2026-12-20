@@ -96,20 +96,34 @@ def test_transitive_alias_and_week_category_consistency(s1, s2, s3):
         store.close()
 
 
-# 3. Historical bug fix (commit d87f008): Proton folder naming & clean()
+# 3. Privacy invariant: private directories, filenames, and website hosts never leak
 @given(
-    game=st.from_regex(r"[A-Za-z][A-Za-z0-9 ]{2,20}", fullmatch=True).filter(
-        lambda x: x.strip().lower() not in sc.GENERIC_DIRS and x.strip().lower() != sc.USER and len(x.strip()) > 6
-    ),
-    sub=st.sampled_from(["Binaries/Win64", "game", "x64", "Shipping"]),
+    secret=st.from_regex(r"[A-Za-z][A-Za-z0-9]{4,16}", fullmatch=True),
+    tld=st.sampled_from(["com", "org", "net", "io", "example"]),
+    prefix=st.sampled_from(["brave", "chrome", "chromium", "thorium", "custombrowser"]),
 )
 @settings(max_examples=60, deadline=None)
-def test_exe_name_proton_d87f008(game, sub):
-    g = game.strip()
-    path = f"Z:\\Games\\{g}\\{sub}\\launch.exe"
-    name = sc.exe_name([path], "launch.exe")
-    assert name == sc.clean(g)
-    assert not sc.CONTROLS.search(name)
+def test_resolver_never_leaks_paths_or_sites(secret, tld, prefix):
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        proc_dir = root / "proc"
+        dev_dir = root / "dev"
+        apps_dir = root / "apps"
+        steam_dir = root / "steam"
+        for d in (proc_dir, dev_dir / "pts", apps_dir, steam_dir):
+            d.mkdir(parents=True)
+        pdir = proc_dir / "4242"
+        (pdir / "task" / "4242").mkdir(parents=True)
+        (pdir / "comm").write_text(f"{secret}.exe\n")
+        (pdir / "cmdline").write_bytes(f"/home/user/{secret}/{secret}.exe\0".encode())
+        r = sc.Resolver(sc.Proc(str(proc_dir), str(dev_dir)), sc.Desktop([str(apps_dir)]), [str(steam_dir)])
+        game = r.resolve({"address": "0x1", "cls": "steam_app_default", "pid": 4242})
+        assert game == {"app": "Steam game", "category": "Games", "kind": "game"}
+        web = r.resolve({"address": "0x2", "cls": f"{prefix}-{secret.lower()}.{tld}__path-Default", "pid": 0})
+        assert web["category"] == "Web"
+        assert web["kind"] == "browser"
+        assert secret.lower() not in web["app"].lower()
+        assert sc.pretty_class(f"/home/user/{secret}/app") == ""
 
 
 # 4. Bug fix: Tracker.take_back exact conservation across repeated float cuts
@@ -156,7 +170,7 @@ if __name__ == "__main__":
     test_resume_carries_fractions_d94dbe9()
     test_pretty_class_jvm_d4a0caa()
     test_transitive_alias_and_week_category_consistency()
-    test_exe_name_proton_d87f008()
+    test_resolver_never_leaks_paths_or_sites()
     test_take_back_exact_conservation()
     test_shift_day_roundtrip()
     print("ALL 6 HYPOTHESIS PROPERTY SUITES PASSED.")
