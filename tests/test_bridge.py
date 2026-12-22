@@ -402,6 +402,27 @@ class Resolving(unittest.TestCase):
             path.write_bytes(blob)
             self.assertEqual(self.r.shortcut_name("2491483730"), "")
 
+    def test_lutris_games_have_their_library_name_and_nothing_else(self):
+        lutris = {"LUTRIS_GAME_UUID": "1b2c", "GAME_NAME": "Pok\u00e9mon <b>Dawn</b>", "SteamAppId": "default",
+                  "GAME_DIRECTORY": "/home/alice/PrivateDir"}
+        self.w.process(470, "Dawnwalker.exe", args=["S:\\PrivateDir\\Dawnwalker.exe"], env=lutris)
+        for address, cls in (("0x1", "Dawnwalker.exe"), ("0x2", "steam_app_default")):
+            out = self.r.resolve(win(cls, 470, address=address))
+            self.assertEqual(out, {"app": "Pok\u00e9mon bDawn/b", "category": "Games", "kind": "game"})
+        # A GAME_NAME without Lutris's own mark is not Lutris's.
+        self.w.process(471, "tool.exe", env={"GAME_NAME": "secret"})
+        self.assertEqual(self.r.resolve(win("Tool.exe", 471, address="0x3"))["app"], "Tool.exe")
+        # An app with a desktop entry keeps its own name.
+        self.w.process(472, "spotify", env=lutris)
+        self.assertEqual(self.r.resolve(win("spotify", 472, address="0x4"))["app"], "Spotify")
+
+    def test_installers_are_one_row_and_not_games(self):
+        self.w.process(480, "setup", env={"SteamAppId": "1422450"})
+        for i, cls in enumerate(("is-IL1G6.tmp", "Setup.tmp", "{1DE47509-AD44-46DA-B7DF-5E75F34BE8D7}",
+                                 "vc_redist.x64.exe", "dxwsetup.exe")):
+            self.assertEqual(self.r.resolve(win(cls, 480, address="0x%d" % (i + 1))),
+                             {"app": "Installer", "category": "Other", "kind": "app"}, cls)
+
     def test_steam_games_by_environment(self):
         self.w.process(400, "hl2_linux", env={"HOME": "/x", "SteamAppId": "1422450", "SECRET": "no"})
         out = self.r.resolve(win("hl2_linux", 400))

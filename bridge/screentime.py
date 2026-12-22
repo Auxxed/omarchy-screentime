@@ -19,9 +19,10 @@ What is stored: per local day and hour, per app name, the seconds it was
 focused, and its category. Window titles are never stored, and never kept:
 the app name comes from the window class, the desktop file, the command in
 the foreground of a terminal (a short whitelist; anything else counts as
-the terminal), a Steam game's app manifest, or the name a non-Steam game was
-given in the Steam library (one that has none there counts generically as
-"Steam game"; its program and folders are never read). Browsers and browser web-app
+the terminal), a Steam game's app manifest, or the name a game was given in
+the Lutris library or, for a non-Steam game, the Steam library (one that has
+none there counts generically as "Steam game"; its program and folders are
+never read). Browsers and browser web-app
 windows count as the browser (or "Web App"), never per site.
 
 The daemon's stdin commands (one JSON object per line):
@@ -203,6 +204,10 @@ IGNORED = re.compile(r"(?:org\.omarchy\.screensaver|xdg-desktop-portal.*|hyprlan
                      r"org\.omarchy\.lock.*|polkit.*|hyprpolkitagent|(?:org\.)?quickshell)$", re.IGNORECASE)
 
 STEAM_CLASS = re.compile(r"steam_app_(\d{1,10})$", re.IGNORECASE)
+# What installers and redistributables call their windows: time spent, but
+# neither a game nor an app of its own.
+INSTALLER = re.compile(r"is-[0-9a-z]{5}\.tmp|setup\.tmp|\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}"
+                       r"|vc_?redist[\w.]{0,20}\.exe|dx(?:web|w)?setup\.exe", re.IGNORECASE)
 ACF_NAME = re.compile(r'"name"\s+"([^"\n]{1,200})"')
 # Steam makes up ids from here up for games added to the library by hand and
 # keeps their names in shortcuts.vdf. Only the id and the name are read.
@@ -452,7 +457,7 @@ class Proc:
         for item in data.split(b"\0"):
             key, sep, value = item.partition(b"=")
             if sep and key.decode("ascii", "replace") in keys:
-                found[key.decode("ascii")] = value.decode("ascii", "replace")
+                found[key.decode("ascii")] = value.decode("utf-8", "replace")
         for key in keys:
             if found.get(key):
                 return found[key]
@@ -579,6 +584,14 @@ class Resolver:
                     break
         return name
 
+    def lutris_game(self, pid):
+        """A game Lutris started: the name it has in the Lutris library, which
+        Lutris puts in the game's environment. Its folders are not read."""
+        if pid <= 0 or not self.proc.environ_value(pid, ("LUTRIS_GAME_UUID",)):
+            return None
+        name = clean(self.proc.environ_value(pid, ("GAME_NAME",)))
+        return {"app": name, "category": "Games", "kind": "game"} if name else None
+
     def resolve(self, win, fresh=False):
         if not win or not win.get("cls"):
             return None
@@ -604,12 +617,14 @@ class Resolver:
         if cls.lower().startswith("steam_app_"):
             # A non-Steam Proton shortcut has no Steam app id: count it
             # generically rather than reading executable paths or folders.
-            return {"app": "Steam game", "category": "Games", "kind": "game"}
+            return self.lutris_game(pid) or {"app": "Steam game", "category": "Games", "kind": "game"}
         browser = browser_name(cls)
         if browser:
             return {"app": browser, "category": "Web", "kind": "browser"}
         if is_webapp_class(cls):
             return {"app": "Web App", "category": "Web", "kind": "browser"}
+        if INSTALLER.fullmatch(cls):
+            return {"app": "Installer", "category": "Other", "kind": "app"}
         comm = self.proc.comm(pid) if pid > 0 else ""
         entry = self.desktop.lookup(cls)
         if comm in TERMINAL_COMMS or cls.lower() in TERMINAL_CLASSES:
@@ -621,6 +636,9 @@ class Resolver:
                     return {"app": found[0], "category": found[1], "kind": "terminal"}
             return {"app": term, "category": "Code", "kind": "terminal"}
         if pid > 0 and not entry:
+            lutris = self.lutris_game(pid)
+            if lutris:
+                return lutris
             appid = self.proc.environ_value(pid, ("SteamAppId", "SteamGameId"))
             if appid.isdigit() and appid != "0":
                 name = self.steam_name(appid) if len(appid) <= 10 else ""
