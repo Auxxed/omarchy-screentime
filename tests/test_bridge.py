@@ -369,6 +369,39 @@ class Resolving(unittest.TestCase):
         self.assertEqual(self.r.resolve(win("Z:\\PrivateDir\\secret.exe", 452, address="0x5")),
                          {"app": "Steam game", "category": "Games", "kind": "game"})
 
+    def shortcuts(self, *entries):
+        folder = self.w.root / "steam" / "userdata" / "42" / "config"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "shortcuts.vdf").write_bytes(b"\0shortcuts\0" + b"".join(
+            b"\0%d\0\x02appid\0" % i + appid.to_bytes(4, "little") + b"\x01AppName\0" + name.encode()
+            + b'\0\x01Exe\0"/home/alice/PrivateDir/run.sh"\0\x08' for i, (appid, name) in enumerate(entries)) + b"\x08\x08")
+
+    def test_non_steam_games_have_their_library_name_and_nothing_else(self):
+        self.shortcuts((2491483730, "Phantom Blade Zero"), (3385418493, "CONTROL Resonant"))
+        out = self.r.resolve(win("steam_app_3385418493", 0))
+        self.assertEqual(out, {"app": "CONTROL Resonant", "category": "Games", "kind": "game"})
+        self.assertEqual(self.r.resolve(win("steam_app_4005811663", 0, address="0x2"))["app"], "Steam game")
+        # A native one has only the 64-bit id.
+        self.w.process(460, "run.sh", env={"SteamAppId": "0", "SteamGameId": str(2491483730 << 32 | 0x02000000)})
+        self.assertEqual(self.r.resolve(win("rungame", 460, address="0x3"))["app"], "Phantom Blade Zero")
+        self.w.process(461, "run.sh", env={"SteamAppId": "0", "SteamGameId": str(2491483731 << 32 | 0x02000000)})
+        self.assertEqual(self.r.resolve(win("rungame", 461, address="0x4"))["category"], "Other")
+
+    def test_a_game_added_later_gets_its_name(self):
+        w = win("steam_app_2491483730", 0)
+        self.assertEqual(self.r.resolve(w)["app"], "Steam game")
+        self.shortcuts((2491483730, "Phantom Blade Zero"))
+        self.assertEqual(self.r.resolve(w, fresh=True)["app"], "Steam game")
+        self.r.missed["2491483730"] -= st.NAME_RETRY + 1
+        self.assertEqual(self.r.resolve(w, fresh=True)["app"], "Phantom Blade Zero")
+
+    def test_a_broken_shortcut_file_names_nothing(self):
+        self.shortcuts((2491483730, "x"))
+        path = self.w.root / "steam" / "userdata" / "42" / "config" / "shortcuts.vdf"
+        for blob in (b"", b"\x02appid\0", b"\x02appid\0\x01" * 9000, os.urandom(4096)):
+            path.write_bytes(blob)
+            self.assertEqual(self.r.shortcut_name("2491483730"), "")
+
     def test_steam_games_by_environment(self):
         self.w.process(400, "hl2_linux", env={"HOME": "/x", "SteamAppId": "1422450", "SECRET": "no"})
         out = self.r.resolve(win("hl2_linux", 400))

@@ -19,8 +19,9 @@ What is stored: per local day and hour, per app name, the seconds it was
 focused, and its category. Window titles are never stored, and never kept:
 the app name comes from the window class, the desktop file, the command in
 the foreground of a terminal (a short whitelist; anything else counts as
-the terminal), or a Steam game's app manifest (non-Steam shortcuts without
-an app id count generically as "Steam game"). Browsers and browser web-app
+the terminal), a Steam game's app manifest, or the name a non-Steam game was
+given in the Steam library (one that has none there counts generically as
+"Steam game"; its program and folders are never read). Browsers and browser web-app
 windows count as the browser (or "Web App"), never per site.
 
 The daemon's stdin commands (one JSON object per line):
@@ -203,6 +204,12 @@ IGNORED = re.compile(r"(?:org\.omarchy\.screensaver|xdg-desktop-portal.*|hyprlan
 
 STEAM_CLASS = re.compile(r"steam_app_(\d{1,10})$", re.IGNORECASE)
 ACF_NAME = re.compile(r'"name"\s+"([^"\n]{1,200})"')
+# Steam makes up ids from here up for games added to the library by hand and
+# keeps their names in shortcuts.vdf. Only the id and the name are read.
+SHORTCUT_FROM = 1 << 31
+SHORTCUT = re.compile(rb"\x02appid\x00(.{4})\x01appname\x00([^\x00]{1,400})\x00", re.IGNORECASE | re.DOTALL)
+# How long a game's name that was not found stays not found.
+NAME_RETRY = 120.0
 LIBRARY_PATH = re.compile(r'"path"\s+"([^"\n]{1,512})"')
 
 
@@ -517,13 +524,44 @@ class Resolver:
         self.terminals = True
         self.cache = {}
         self.games = {}
+        self.missed = {}
 
     def forget(self, address):
         self.cache.pop(address, None)
 
+    def shortcut_name(self, appid):
+        """The name a non-Steam game has in the Steam library."""
+        want = int(appid).to_bytes(4, "little")
+        for root in self.steam_roots:
+            base = os.path.join(os.path.dirname(root), "userdata")
+            try:
+                users = sorted(os.listdir(base))[:32]
+            except OSError:
+                continue
+            for user in users:
+                if not user.isdigit():
+                    continue
+                data = read_small(os.path.join(base, user, "config", "shortcuts.vdf")) or b""
+                for found, name in SHORTCUT.findall(data):
+                    if found == want:
+                        return clean(name.decode("utf-8", "replace"))
+        return ""
+
     def steam_name(self, appid):
-        if appid in self.games:
+        """A game's name in the Steam library, or "". One that is not there
+        is looked for again later: the daemon outlives an install."""
+        if self.games.get(appid):
             return self.games[appid]
+        if appid in self.missed and time.monotonic() - self.missed[appid] < NAME_RETRY:
+            return ""
+        name = self.shortcut_name(appid) if SHORTCUT_FROM <= int(appid) < 1 << 32 else self.manifest_name(appid)
+        if name:
+            self.games[appid] = name
+        else:
+            self.missed[appid] = time.monotonic()
+        return name
+
+    def manifest_name(self, appid):
         roots = list(self.steam_roots)
         for root in list(roots):
             data = read_small(os.path.join(root, "libraryfolders.vdf"))
@@ -539,7 +577,6 @@ class Resolver:
                 name = parse_acf_name(data.decode("utf-8", "replace"))
                 if name:
                     break
-        self.games[appid] = name
         return name
 
     def resolve(self, win, fresh=False):
@@ -588,6 +625,12 @@ class Resolver:
             if appid.isdigit() and appid != "0":
                 name = self.steam_name(appid) if len(appid) <= 10 else ""
                 return {"app": name or pretty_class(cls) or "Steam game", "category": "Games", "kind": "game"}
+            # A non-Steam game's own id is the top half of its SteamGameId.
+            gameid = self.proc.environ_value(pid, ("SteamGameId",))
+            if gameid.isdigit() and 10 < len(gameid) <= 20:
+                name = self.steam_name(str(int(gameid) >> 32))
+                if name:
+                    return {"app": name, "category": "Games", "kind": "game"}
         named_by_class = entry is not None
         if not entry and comm and comm.lower() not in RUNTIMES:
             # No desktop entry claims this class (a JVM app's is its main
